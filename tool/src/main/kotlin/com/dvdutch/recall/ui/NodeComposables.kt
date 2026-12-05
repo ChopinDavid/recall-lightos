@@ -195,6 +195,7 @@ private fun TextRun.toSpanStyle(): SpanStyle? {
         fontStyle = if (i) FontStyle.Italic else null,
         fontFamily = if (mono) FontFamily.Monospace else null,
         textDecoration = when {
+            strike && underline -> TextDecoration.combine(listOf(TextDecoration.LineThrough, TextDecoration.Underline))
             strike -> TextDecoration.LineThrough
             underline -> TextDecoration.Underline
             else -> null

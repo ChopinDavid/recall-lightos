@@ -77,10 +77,10 @@ data class TextRun(
     val small: Boolean = false,
     val mono: Boolean = false,
     val strike: Boolean = false,
-    // Underline. Additive, kotlin-side only: the parity HTML→node compiler never
-    // emits it (no HTML tag maps here) — it exists purely so the type-answer diff
-    // parser can flag a "missed" run monochrome-safely. Default false keeps the wire
-    // contract and the parity corpus unaffected.
+    // Underline: from <u>/<ins> in card HTML, and from the type-answer diff parser,
+    // which flags a "missed" run with it monochrome-safely. Kotlin-side only: the Python
+    // parity reference doesn't emit it, so cards with underlines are the one place the
+    // two differ. Default false keeps the wire contract and the rest of the corpus unaffected.
     val underline: Boolean = false,
     // Inline per-sound replay (AnkiDroid parity). When non-null this run is NOT visible
     // text but an INLINE AUDIO MARKER sitting at its template position: [audioTrack] is

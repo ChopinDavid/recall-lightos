@@ -92,6 +92,7 @@ private val STYLE_TAGS = mapOf(
     "i" to "i", "em" to "i",
     "code" to "mono", "pre" to "mono", "tt" to "mono", "kbd" to "mono",
     "s" to "strike", "del" to "strike", "strike" to "strike",
+    "u" to "underline", "ins" to "underline",
     "small" to "small", "sub" to "small", "sup" to "small",
 )
 
@@ -296,6 +297,7 @@ private fun mergeRuns(runs: List<Run>, tags: Set<String> = emptySet()): List<Tex
             small = "small" in run.styles,
             mono = "mono" in run.styles,
             strike = "strike" in run.styles,
+            underline = "underline" in run.styles,
             pre = "pre" in run.styles,
             marker = run.marker,
         )
@@ -529,7 +531,7 @@ private fun walk(
             ClozeNode(
                 state = "revealed",
                 text = cleanWs(el.textContent()),
-                runs = runs.takeIf { r -> r.any { it.b || it.i || it.small || it.mono || it.strike || it.audioTrack != null } },
+                runs = runs.takeIf { r -> r.any { it.b || it.i || it.small || it.mono || it.strike || it.underline || it.audioTrack != null } },
             )
         }
         ctx.addCloze(node)
