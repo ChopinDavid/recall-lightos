@@ -115,6 +115,23 @@ class StudyViewModel(
     private var finished = false
 
     /**
+     * True while the type-answer editor is open, so [onHidden] doesn't end the session
+     * and [onAppPause] doesn't checkpoint. Set by [startTypeAnswer]; cleared by [submitTypeAnswer] or
+     * [cancelTypeAnswer], one of which always follows (editText reports every outcome).
+     */
+    private var typingAnswer = false
+
+    /** The type-answer editor is about to open over the current front. */
+    fun startTypeAnswer() {
+        typingAnswer = true
+    }
+
+    /** The type-answer editor closed without an answer: the front stays unrevealed. */
+    fun cancelTypeAnswer() {
+        typingAnswer = false
+    }
+
+    /**
      * Records the typed answer on the machine and AUTO-REVEALS the back —
      * because typing IS answering (desktop Anki + AnkiDroid: Enter in the type box shows the
      * answer). Both machine calls run on the same [driver] coroutine so [StudyMachine.reveal]
@@ -126,6 +143,7 @@ class StudyViewModel(
      * interior spaces (e.g. "New York").
      */
     fun submitTypeAnswer(raw: CharSequence) {
+        typingAnswer = false
         val m = machine
         val clean = com.dvdutch.recall.prefs.TextSanitizer.sanitizeCredential(raw)
         if (m != null) scope.launch(driver + failOnCrash) {
@@ -236,18 +254,31 @@ class StudyViewModel(
 
     override fun onScreenHide(screen: SimpleLightScreen<Unit>) {
         super.onScreenHide(screen)
-        finishSession()
+        onHidden()
+    }
+
+    /**
+     * The study screen was hidden. Leaving it ends the session, except when our own
+     * type-answer editor is what covered it ([startTypeAnswer]): with no keyboard app,
+     * editText shows the editor as a screen of its own, and ending the session there
+     * would drop the answer being typed. Then this only stops audio.
+     */
+    fun onHidden() {
+        if (typingAnswer) audioPlayer?.stop() else finishSession()
     }
 
     /**
      * The app was paused (screen timeout or lock, switching away): stop any audio and
      * save progress, but keep the session open so studying resumes where it left off.
      * Leaving the study screen (hide/back) is what ends the session.
+     *
+     * Opening the keyboard app for a typed answer pauses us too. No checkpoint then: its
+     * sync runs on the same lane as the reveal, so it would hold up showing the answer.
      */
     override fun onAppPause() {
         super.onAppPause()
         audioPlayer?.stop()
-        if (finished) return
+        if (finished || typingAnswer) return
         val m = machine ?: return
         scope.launch(driver + failOnCrash) {
             runCatching { m.checkpoint() }

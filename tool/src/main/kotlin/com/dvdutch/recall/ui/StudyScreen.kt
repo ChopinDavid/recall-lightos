@@ -58,7 +58,8 @@ import kotlinx.coroutines.flow.first
  * ShowingBack → the card back + four grade buttons (again/hard/good/easy);
  * Finished → a summary; Failed → mapped copy with a retry when retriable.
  * A slim session-counts header sits under the top bar throughout. Leaving the
- * screen (back or hide) best-effort finishes the session.
+ * screen (back or hide) best-effort finishes the session, except while the
+ * type-answer editor covers it.
  */
 class StudyScreen(
     sealedActivity: SealedLightActivity,
@@ -219,10 +220,12 @@ class StudyScreen(
     /**
      * Opens the SDK's text entry for a type-answer card, straight from the TYPE ANSWER tap.
      * LightOS sends the user to the system keyboard when there is one and otherwise shows the
-     * embedded editor. It starts empty each time; cancelling leaves the front unrevealed, and
-     * submitting records the answer and reveals the back ([StudyViewModel.submitTypeAnswer]).
+     * embedded editor on a screen of its own, which hides this one; [StudyViewModel.startTypeAnswer]
+     * keeps that hide from ending the session. It starts empty each time; cancelling leaves the
+     * front unrevealed, and submitting records the answer and reveals the back.
      */
     private fun openTypeAnswerEditor() {
+        viewModel.startTypeAnswer()
         editText(
             title = "Type your answer",
             text = "",
@@ -231,7 +234,11 @@ class StudyScreen(
             autoCapitalize = false,
             submitIcon = LightIcons.ACCEPT,
         ) { result ->
-            if (result is LightTextEditResult.Submitted) viewModel.submitTypeAnswer(result.text)
+            if (result is LightTextEditResult.Submitted) {
+                viewModel.submitTypeAnswer(result.text)
+            } else {
+                viewModel.cancelTypeAnswer()
+            }
         }
     }
 }

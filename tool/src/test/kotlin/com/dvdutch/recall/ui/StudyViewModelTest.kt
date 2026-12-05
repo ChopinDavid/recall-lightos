@@ -375,6 +375,59 @@ class StudyViewModelTest {
         }
     }
 
+    // With no keyboard app, editText's editor is a screen of its own that hides the study
+    // screen; with one, the keyboard app pauses us. Neither may end the session (the typed
+    // answer would be lost) or checkpoint (its sync would hold up the reveal). Checkpoints
+    // and reveals share the serial driver lane, so had one been queued it would have run
+    // (finishCalls == 1) before the back shows. Once the answer is in, leaving ends it.
+    @Test
+    fun `the type-answer editor neither ends nor checkpoints the session`() {
+        withVm { vm, env ->
+            env.api.startScript.add(StudyStartResponse(counts(new = 1), SyncInfo(true, "ok")))
+            env.api.queueScript.add(QueueResponse(listOf(card(1, type = "Paris")), counts(new = 1)))
+            vm.begin()
+            waitFor { vm.state.value is StudyState.ShowingFront }
+
+            vm.startTypeAnswer()
+            vm.onHidden()
+            vm.onAppPause()
+            vm.submitTypeAnswer("paris")
+
+            waitFor(message = { "auto-revealed to back" }) { vm.state.value is StudyState.ShowingBack }
+            assertTrue(
+                (vm.state.value as StudyState.ShowingBack).typeAnswer is com.dvdutch.recall.study.TypeAnswerReveal.Diff,
+                "the typed answer must still reveal a diff",
+            )
+            assertEquals(0, env.api.finishCalls, "no finish or checkpoint while the editor is open")
+
+            vm.onHidden()
+            waitFor(message = { "finished on leave" }) { env.api.finishCalls == 1 }
+        }
+    }
+
+    // Cancelling the editor leaves the front unrevealed with no compare, and ends the
+    // editor's grace: the next hide finishes the session as usual.
+    @Test
+    fun `cancelling the type-answer editor leaves the front unrevealed`() {
+        withVm { vm, env ->
+            env.api.startScript.add(StudyStartResponse(counts(new = 1), SyncInfo(true, "ok")))
+            env.api.queueScript.add(QueueResponse(listOf(card(1, type = "Paris")), counts(new = 1)))
+            vm.begin()
+            waitFor { vm.state.value is StudyState.ShowingFront }
+
+            vm.startTypeAnswer()
+            vm.onHidden()
+            vm.cancelTypeAnswer()
+
+            assertTrue(vm.state.value is StudyState.ShowingFront, "cancel must not reveal the back: ${vm.state.value}")
+            assertTrue(env.api.compareArgs.isEmpty(), "cancel must not run a compare")
+            assertEquals(0, env.api.finishCalls, "the editor's hide must not finish the session")
+
+            vm.onHidden()
+            waitFor(message = { "finished on leave" }) { env.api.finishCalls == 1 }
+        }
+    }
+
     // grade() stops the current card's audio before advancing (so it never bleeds over).
     @Test
     fun `grade stops audio before advancing`() {
