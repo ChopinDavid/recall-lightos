@@ -1,0 +1,85 @@
+# Developing Recall
+
+Recall lives in `tool/`; everything else in this repository is the [light-sdk](https://github.com/lightphone/light-sdk) fork it builds against.
+
+## What you need
+
+- **JDK 17.** The SDK's Gradle plugin pins a Java 17 toolchain (`jvmToolchain(17)` in `plugin/`). Android Studio's bundled JDK 21 can run Gradle but doesn't satisfy that toolchain, so install a JDK 17 where Gradle can find it, or run Gradle with `JAVA_HOME` pointing at one.
+- **The Android SDK**, which Android Studio installs.
+- **Android Studio Narwhal Feature Drop (2025.1.2) or newer**, if you want to open the project in the IDE: it uses AGP 8.12 and Gradle 9, which older versions refuse to sync ([compatibility table](https://developer.android.com/build/releases/about-agp)). The command line works regardless.
+- **No GitHub token.** Since SDK 0.4.2 the keyboard library resolves from JitPack (`com.github.lightphone:light-keyboard`).
+
+## Build and test
+
+```
+./gradlew :tool:testDebugUnitTest   # JVM unit tests
+./gradlew :tool:installDebug        # build and install on the connected device or emulator
+./gradlew :tool:assembleRelease     # minified (R8) release build
+```
+
+Without the release keystore (see the top of `tool/build.gradle.kts`), `assembleRelease` falls back to debug signing. That's fine for checking that R8 is happy; Light signs the builds it makes.
+
+### Live sync tests
+
+`LocalEngineApiTest`, `PeriodicSyncTest` and `SyncControllerTest` include tests that drive rslib's real sync client against a throwaway Anki sync server (`ThrowawaySyncServer`). They skip unless `RECALL_SYNC_TEST_PYTHON` points at a Python with the `anki` package:
+
+```
+python3 -m venv ~/.cache/recall-check/anki-25.9.2
+~/.cache/recall-check/anki-25.9.2/bin/pip install anki==25.9.2
+RECALL_SYNC_TEST_PYTHON=~/.cache/recall-check/anki-25.9.2/bin/python ./gradlew :tool:testDebugUnitTest --rerun
+```
+
+Keep the `anki` version in step with `anki-android-backend` in `tool/build.gradle.kts` (`0.1.64-anki25.09.2` means Anki 25.9.2). `--rerun` matters: the variable isn't a task input, so Gradle would otherwise reuse an earlier run in which these tests skipped. `scripts/recall-check.sh` sets all of this up for you.
+
+## The Light Phone III emulator
+
+Light's emulator spec ([light-sdk README](https://github.com/lightphone/light-sdk#quickstart)): a 1080 × 1240, 3.92" screen, API 34, no Google Play. In Android Studio's Device Manager:
+
+1. Create a virtual device with a new hardware profile: 1080 × 1240 px, 3.92".
+2. Pick the API 34 **Default Android System Image** (AOSP; under ARM Images on Apple silicon), not a Google APIs or Google Play image.
+3. Name it `Light_Phone_III_API_34`, which is what `scripts/recall-check.sh` looks for (or set `RECALL_AVD`).
+
+Things to know when running Recall there:
+
+- **Sync endpoint.** The debug build pre-fills `http://10.0.2.2:8080/`, which is the host computer's `localhost:8080`.
+- **Text entry.** There's no LightOS keyboard app, so `editText` falls back to the SDK's embedded keyboard, shown on a screen of its own.
+- **LightOS features.** Push notifications and special permissions need Light's LightOS emulator app installed as a system app ([docs/system_app](system_app)). To bind Recall to it, follow the comment above `serverPackage` in `tool/lighttool.toml`: swap in `com.thelightphone.sdk.emulator` locally, build with `-DlightSdk.allowAltServerPackage=true`, and don't commit the swap, since Light's build service only accepts `com.lightos`.
+- **Audio.** If card audio is silent, check the emulator's media volume and your computer's sound output, and cold-boot the emulator if you've switched outputs since it started. `adb logcat | grep AudioTrack` shows `frames delivered` when Recall did play the file.
+
+## End-to-end check and sandbox (macOS)
+
+```
+bash scripts/recall-check.sh             # full check
+bash scripts/recall-check.sh --sandbox   # explore against a local test server
+```
+
+The full check runs the unit tests (including the live sync tests), installs the debug build on the emulator, and then drives the app on it:
+
+- types a username on the on-screen keyboard, submits, and checks that Back cancels
+- starts a throwaway Anki sync server on port 8080 seeded with three cards, enters the password, and downloads the collection
+- runs Settings > Test login
+- studies every card, including a typed answer
+- taps SYNC and checks that the reviews reached the server
+
+It finishes with the minified release build. Results, screenshots and logs go to `build/recall-check/<timestamp>/`.
+
+`--sandbox` starts the same kind of server with a richer collection (nested decks; new, learning and review cards; formatting, MathJax, an image and a sound), signs Recall in as `recalltest` / `recallpass`, and keeps the server running until you press Return.
+
+Both modes clear Recall's data on the emulator, need port 8080 free, and set themselves up on first run: they offer to download a JDK 17 if there isn't one and install Python `anki` into `~/.cache/recall-check` (needs `python3` 3.9+).
+
+## Notes on the code
+
+- **Text entry** goes through `LightScreen.editText`. With LightOS's keyboard app it opens that; otherwise the SDK's editor appears on a screen of its own, which hides the calling screen. The study screen ends the session when it's hidden, so it marks its type-answer editor (`StudyViewModel.startTypeAnswer`) to keep the session open and skip the pause checkpoint while you type.
+- **`autoCapitalize = false`** on every field: the 0.2.0 editor never capitalized, and URLs, credentials and typed answers are case-sensitive.
+- **The card renderer** is parity-tested against a Python reference (`tool/src/test/resources/parity`). Underline (`<u>`, `<ins>`) is a Kotlin-only addition the reference doesn't emit.
+
+## Updating the Light SDK
+
+Merge upstream rather than rebasing, so Recall's history and release tags stay intact:
+
+```
+git remote add upstream https://github.com/lightphone/light-sdk.git   # once
+git fetch upstream && git merge upstream/main
+```
+
+On conflicts, keep Recall's side of `tool/build.gradle.kts`, `tool/lighttool.toml` and `README.md`. Upstream's versions belong to its sample tool (for example its `uploadTool` task), so don't bring them into Recall's build script. Light's build server reads `sdkVersion` in `gradle.properties` plus `tool/lighttool.toml`, `tool/build.gradle.kts` and `tool/src/main/` ([required files](repo/README.md#required-files)), so the merge is what moves Recall to the new SDK. Bump `versionCode` and `versionName` in `tool/lighttool.toml` for each release.
