@@ -1,8 +1,10 @@
 package com.thelightphone.sdk.audio
 
 import androidx.media3.common.C
-import androidx.media3.common.Player
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -54,13 +56,21 @@ class LightAudioPlayerTest {
         val livePlayer = Proxy.newProxyInstance(
             Player::class.java.classLoader,
             arrayOf(Player::class.java),
-        ) { _, method, _ ->
+        ) { _, method, args ->
             when (method.name) {
                 "getMediaItemCount" -> 3
+                "getMediaItemAt" -> MediaItem.Builder()
+                    .setMediaId("track-${args?.get(0)}")
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle("Track").build())
+                    .build()
                 "getCurrentMediaItemIndex" -> 1
                 "getCurrentPosition" -> 12_345L
                 "getDuration" -> 60_000L
-                "isPlaying" -> true
+                "isPlaying" -> false
+                "getPlayWhenReady" -> true
+                "getPlaybackState" -> Player.STATE_BUFFERING
+                "getRepeatMode" -> Player.REPEAT_MODE_ALL
+                "getVolume" -> 0.5f
                 else -> null
             }
         } as Player
@@ -68,9 +78,14 @@ class LightAudioPlayerTest {
         assertEquals(
             ConnectedPlayerState(
                 currentMediaItemIndex = 1,
+                queue = (0 until 3).map { LightQueueItem("track-$it", LightMediaMetadata("Track")) },
                 positionMs = 12_345L,
                 durationMs = 60_000L,
-                isPlaying = true,
+                isPlaying = false,
+                playWhenReady = true,
+                playbackState = LightPlaybackState.Buffering,
+                repeatMode = LightRepeatMode.All,
+                volume = 0.5f,
             ),
             livePlayer.snapshotState(),
         )
@@ -88,13 +103,149 @@ class LightAudioPlayerTest {
                 "getCurrentPosition" -> 0L
                 "getDuration" -> C.TIME_UNSET
                 "isPlaying" -> false
+                "getPlayWhenReady" -> false
+                "getPlaybackState" -> Player.STATE_IDLE
+                "getRepeatMode" -> Player.REPEAT_MODE_OFF
+                "getVolume" -> 1f
                 else -> null
             }
         } as Player
 
         val state = freshPlayer.snapshotState()
         assertEquals(NO_MEDIA_ITEM, state.currentMediaItemIndex)
+        assertEquals(emptyList(), state.queue)
         assertEquals(0L, state.durationMs)
+        assertEquals(LightPlaybackState.Idle, state.playbackState)
+    }
+
+    @Test
+    fun aZeroStartPositionKeepsTheItemsDefault() {
+        assertEquals(C.TIME_UNSET, startPositionFor(0L))
+        assertEquals(61_000L, startPositionFor(61_000L))
+    }
+
+    @Test
+    fun multiItemEditsClampToTheQueue() {
+        val calls = mutableListOf<String>()
+        val threeItems = Proxy.newProxyInstance(
+            Player::class.java.classLoader,
+            arrayOf(Player::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getMediaItemCount" -> 3
+                "addMediaItems", "replaceMediaItems" -> {
+                    calls += "${method.name}(${args!!.dropLast(1).joinToString()})"
+                    null
+                }
+                else -> null
+            }
+        } as Player
+        val items = listOf(MediaItem.Builder().setMediaId("a").build())
+
+        addMediaItemsClamped(threeItems, 1, items)
+        addMediaItemsClamped(threeItems, 9, items)
+        replaceMediaItemsClamped(threeItems, 1, 9, items)
+        replaceMediaItemsClamped(threeItems, 3, 3, items)
+        replaceMediaItemsClamped(threeItems, 4, 5, items)
+
+        assertEquals(
+            listOf(
+                "addMediaItems(1)",
+                "addMediaItems(3)",
+                "replaceMediaItems(1, 3)",
+                "replaceMediaItems(3, 3)",
+            ),
+            calls,
+        )
+    }
+
+    @Test
+    fun itemIdentityFallsBackToLocationAndSurvivesRelocation() {
+        val located = LightAudioItem(
+            source = LightAudioSource.UrlSource("https://cdn.example.com/a.mp3?token=first"),
+            metadata = LightMediaMetadata("Track"),
+        )
+        assertEquals("https://cdn.example.com/a.mp3?token=first", located.stableId())
+
+        val identified = located.copy(id = "track-1")
+        val reResolved = identified.copy(
+            source = LightAudioSource.UrlSource("https://cdn.example.com/a.mp3?token=second"),
+        )
+        assertEquals(identified.stableId(), reResolved.stableId())
+    }
+
+    @Test
+    fun queueItemKeepsIdentityAndMetadataWithoutAUri() {
+        val mediaItem = MediaItem.Builder()
+            .setMediaId("album:track")
+            .setMediaMetadata(
+                MediaMetadata.Builder().setTitle("Track").setArtist("Artist").build()
+            )
+            .build()
+
+        assertEquals(
+            LightQueueItem("album:track", LightMediaMetadata("Track", artist = "Artist")),
+            mediaItem.toLightQueueItem(),
+        )
+    }
+
+    @Test
+    fun refusedConnectionIsTerminalAndDistinctFromRelease() {
+        val commands = PendingPlayerCommands()
+        commands.refuse()
+        commands.release()
+
+        assertEquals(LightAudioPlayerAvailability.Refused, commands.availability.value)
+        assertEquals(false, runBlocking { awaitPlayerReady(commands.availability) })
+        assertFailsWith<IllegalStateException> { commands.dispatch { } }
+    }
+
+    @Test
+    fun playPreparesIdleAndRestartsEndedPlayers() {
+        fun callsFor(state: Int): List<String> {
+            val calls = mutableListOf<String>()
+            val stub = Proxy.newProxyInstance(
+                Player::class.java.classLoader,
+                arrayOf(Player::class.java),
+            ) { _, method, _ ->
+                when (method.name) {
+                    "getPlaybackState" -> state
+                    "isCommandAvailable" -> true
+                    "prepare", "seekToDefaultPosition", "play" -> {
+                        calls += method.name
+                        null
+                    }
+                    else -> null
+                }
+            } as Player
+            startPlayback(stub)
+            return calls
+        }
+
+        assertEquals(listOf("prepare", "play"), callsFor(Player.STATE_IDLE))
+        assertEquals(listOf("seekToDefaultPosition", "play"), callsFor(Player.STATE_ENDED))
+        assertEquals(listOf("play"), callsFor(Player.STATE_READY))
+    }
+
+    @Test
+    fun errorFollowsItsItemThroughQueueEdits() {
+        fun queuePlayer(ids: List<String>, current: Int) = Proxy.newProxyInstance(
+            Player::class.java.classLoader,
+            arrayOf(Player::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getMediaItemCount" -> ids.size
+                "getCurrentMediaItemIndex" -> current
+                "getCurrentMediaItem" -> MediaItem.Builder().setMediaId(ids[current]).build()
+                "getMediaItemAt" -> MediaItem.Builder().setMediaId(ids[args!![0] as Int]).build()
+                else -> null
+            }
+        } as Player
+        val error = LightAudioError(LightAudioErrorKind.Source, "ERROR_CODE_IO_UNSPECIFIED", 1, "b")
+
+        assertEquals(0, error.relocatedIn(queuePlayer(listOf("b", "a"), current = 0)).itemIndex)
+        assertEquals(2, error.relocatedIn(queuePlayer(listOf("a", "c", "b"), current = 0)).itemIndex)
+        assertEquals(NO_MEDIA_ITEM, error.relocatedIn(queuePlayer(listOf("a"), current = 0)).itemIndex)
     }
 
     @Test
@@ -156,14 +307,6 @@ class LightAudioPlayerTest {
         commands.release()
 
         assertEquals(false, result.await())
-    }
-
-    @Test
-    fun skipPositionClampsToStartAndDuration() {
-        assertEquals(0L, skipPosition(positionMs = 5_000L, durationMs = 60_000L, deltaMs = -15_000L))
-        assertEquals(20_000L, skipPosition(positionMs = 5_000L, durationMs = 60_000L, deltaMs = 15_000L))
-        assertEquals(60_000L, skipPosition(positionMs = 55_000L, durationMs = 60_000L, deltaMs = 15_000L))
-        assertEquals(0L, skipPosition(positionMs = 5_000L, durationMs = 0L, deltaMs = 15_000L))
     }
 
     @Test

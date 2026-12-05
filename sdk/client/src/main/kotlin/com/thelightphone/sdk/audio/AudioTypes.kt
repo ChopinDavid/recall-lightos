@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.MediaRecorder
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 
 /** Describes how the platform should classify, process, and prioritize audio. */
@@ -41,6 +42,47 @@ enum class LightAudioPlayback {
     Detached,
 }
 
+/** Where a player is in preparing and playing its queue. */
+enum class LightPlaybackState {
+    /** Nothing is prepared: no queue was set, or playback stopped or failed. */
+    Idle,
+    /** Loading, and unable to play yet. */
+    Buffering,
+    /** Able to play, whether playing or paused. */
+    Ready,
+    /** The queue finished, or is empty. */
+    Ended,
+}
+
+internal fun playbackStateFor(state: Int): LightPlaybackState = when (state) {
+    Player.STATE_BUFFERING -> LightPlaybackState.Buffering
+    Player.STATE_READY -> LightPlaybackState.Ready
+    Player.STATE_ENDED -> LightPlaybackState.Ended
+    else -> LightPlaybackState.Idle
+}
+
+/** What a player repeats. */
+enum class LightRepeatMode {
+    /** Stop after the last item. */
+    Off,
+    /** Repeat the current item. */
+    One,
+    /** Start the queue again after the last item. */
+    All,
+}
+
+internal fun LightRepeatMode.toMedia3RepeatMode(): Int = when (this) {
+    LightRepeatMode.Off -> Player.REPEAT_MODE_OFF
+    LightRepeatMode.One -> Player.REPEAT_MODE_ONE
+    LightRepeatMode.All -> Player.REPEAT_MODE_ALL
+}
+
+internal fun repeatModeFor(mode: Int): LightRepeatMode = when (mode) {
+    Player.REPEAT_MODE_ONE -> LightRepeatMode.One
+    Player.REPEAT_MODE_ALL -> LightRepeatMode.All
+    else -> LightRepeatMode.Off
+}
+
 /** What went wrong during playback, at the granularity a tool can act on. */
 enum class LightAudioErrorKind {
     /** Network or file I/O failure. */
@@ -59,8 +101,10 @@ data class LightAudioError(
     val kind: LightAudioErrorKind,
     /** Stable media3 error-code name for logs and bug reports. */
     val diagnostic: String,
-    /** Queue index that failed, or `-1` when unavailable. */
+    /** Queue index that failed, or `-1` when unavailable. Follows queue edits. */
     val itemIndex: Int,
+    /** [LightQueueItem.id] of the item that failed, or `null` when unavailable. */
+    val itemId: String? = null,
 )
 
 internal fun errorKindFor(errorCode: Int): LightAudioErrorKind = when (errorCode) {
@@ -75,11 +119,24 @@ internal fun errorKindFor(errorCode: Int): LightAudioErrorKind = when (errorCode
     else -> LightAudioErrorKind.Unknown
 }
 
-internal fun PlaybackException.toLightAudioError(itemIndex: Int): LightAudioError = LightAudioError(
+/** media3 does not advance past a failed item, so the current item is the one that failed. */
+internal fun PlaybackException.toLightAudioError(player: Player): LightAudioError = LightAudioError(
     kind = errorKindFor(errorCode),
     diagnostic = PlaybackException.getErrorCodeName(errorCode),
-    itemIndex = itemIndex,
+    itemIndex = if (player.mediaItemCount == 0) NO_MEDIA_ITEM else player.currentMediaItemIndex,
+    itemId = player.currentMediaItem?.mediaId,
 )
+
+/** This error with [LightAudioError.itemIndex] moved to where its item now sits. */
+internal fun LightAudioError.relocatedIn(player: Player): LightAudioError {
+    val id = itemId ?: return this
+    val index = when {
+        player.mediaItemCount > 0 && player.currentMediaItem?.mediaId == id -> player.currentMediaItemIndex
+        else -> (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == id }
+            ?: NO_MEDIA_ITEM
+    }
+    return copy(itemIndex = index)
+}
 
 internal data class AudioAttributeSpec(
     val usage: Int,
@@ -128,6 +185,71 @@ internal fun LightAudioUsage.toMedia3AudioAttributes(): Media3AudioAttributes {
         .setContentType(spec.second)
         .build()
 }
+
+/**
+ * Session extras key LightOS reads from the platform session to pick its
+ * now-playing layout. Part of the LightOS contract: do not rename.
+ */
+internal const val SESSION_USAGE_EXTRA = "com.thelightphone.audio.USAGE"
+
+/** Value published under [SESSION_USAGE_EXTRA], or null when LightOS has no layout for it. */
+internal fun LightAudioUsage.sessionUsageValue(): String? = when (this) {
+    LightAudioUsage.Music -> "music"
+    LightAudioUsage.Speech -> "speech"
+    LightAudioUsage.Alarm, LightAudioUsage.VoiceCall -> null
+}
+
+
+/**
+ * Player commands withheld from controllers other than the tool's own, so the
+ * platform session advertises ±15s for speech and previous/next for music.
+ */
+internal fun LightAudioUsage.hiddenExternalPlayerCommands(): IntArray = when (this) {
+    LightAudioUsage.Music -> intArrayOf(
+        Player.COMMAND_SEEK_BACK,
+        Player.COMMAND_SEEK_FORWARD,
+    )
+    LightAudioUsage.Speech -> intArrayOf(
+        Player.COMMAND_SEEK_TO_PREVIOUS,
+        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        Player.COMMAND_SEEK_TO_NEXT,
+        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+    )
+    LightAudioUsage.Alarm, LightAudioUsage.VoiceCall -> intArrayOf()
+}
+
+/**
+ * Seek-back and seek-forward step for every usage. Media3 only takes it at build
+ * time and items can switch usage mid-queue; music hides seeking from external
+ * controllers, so only speech surfaces it.
+ */
+internal const val SEEK_INCREMENT_MS = 15_000L
+
+/** Media metadata extras key carrying a queue item's own usage to the player holding it. */
+internal const val ITEM_USAGE_EXTRA = "com.thelightphone.sdk.audio.ITEM_USAGE"
+
+/** Whether a queue item may set this usage; the others only make sense for a whole player. */
+internal fun LightAudioUsage.isItemUsage(): Boolean = when (this) {
+    LightAudioUsage.Music, LightAudioUsage.Speech -> true
+    LightAudioUsage.Alarm, LightAudioUsage.VoiceCall -> false
+}
+
+/**
+ * Whether disconnecting headphones or Bluetooth pauses playback instead of
+ * moving it to the speaker.
+ */
+internal fun LightAudioUsage.pausesWhenHeadphonesDisconnect(): Boolean = when (this) {
+    LightAudioUsage.Music, LightAudioUsage.Speech -> true
+    LightAudioUsage.Alarm, LightAudioUsage.VoiceCall -> false
+}
+
+/** The usage an item plays with: its own, else the player's. */
+internal fun effectiveUsage(itemUsage: LightAudioUsage?, playerUsage: LightAudioUsage): LightAudioUsage =
+    itemUsage ?: playerUsage
+
+/** Reads back a usage written under [ITEM_USAGE_EXTRA], or null when absent or unknown. */
+internal fun itemUsageFromExtra(value: String?): LightAudioUsage? =
+    LightAudioUsage.entries.firstOrNull { it.name == value }
 
 /**
  * Recorder input and encoded-output configuration.
@@ -216,10 +338,21 @@ sealed interface LightAudioSource {
  *
  * @property source playable media location
  * @property metadata descriptive values forwarded to playback surfaces
+ * @property id stable identity and cache key, globally unique for each distinct
+ *   piece of audio and stable over time. Defaults to the source URL; rotating
+ *   signed URLs need an explicit id to reuse cached bytes.
+ * @property usage how this item plays while it is current, overriding the
+ *   player's [LightPlayerSpec.usage]: audio processing, the lock screen
+ *   controls (previous/next for [LightAudioUsage.Music], ±15s for
+ *   [LightAudioUsage.Speech]) and the usage LightOS reads. Only
+ *   [LightAudioUsage.Music] and [LightAudioUsage.Speech]; others are ignored
+ *   with a warning. Null follows the player.
  */
 data class LightAudioItem(
     val source: LightAudioSource,
     val metadata: LightMediaMetadata,
+    val id: String? = null,
+    val usage: LightAudioUsage? = null,
 )
 
 internal const val DEFAULT_SAMPLE_RATE = 48_000
