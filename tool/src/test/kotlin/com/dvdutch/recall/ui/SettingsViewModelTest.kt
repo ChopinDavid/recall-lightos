@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 /**
  * Settings ([SettingsViewModel]): the "Test login" action's outcome mapping (unconfigured
@@ -91,9 +90,9 @@ class SettingsViewModelTest {
         }
     }
 
-    // Saving the endpoint applies the endpoint sanitiser, returns to Main, and persists.
+    // Saving the endpoint applies the endpoint sanitiser and persists.
     @Test
-    fun `submitEndpoint sanitises, returns to Main, and persists`() {
+    fun `submitEndpoint sanitises and persists`() {
         val controller = FakeSyncController()
         vm(
             controller,
@@ -103,13 +102,9 @@ class SettingsViewModelTest {
             seed = { ds -> runBlocking { ds.edit { it[RecallPreferences.SYNC_ENDPOINT] = "https://seed.example/" } } },
         ) { vm, _, ds ->
             waitFor(message = { "init loaded seed" }) { vm.uiState.value.endpoint == "https://seed.example/" }
-            vm.openEditEndpoint()
-            assertTrue(vm.uiState.value.mode is SettingsMode.EditEndpoint)
-
             vm.submitEndpoint("https://sync.example/\n")
 
             assertEquals("https://sync.example/", vm.uiState.value.endpoint)
-            assertTrue(vm.uiState.value.mode is SettingsMode.Main, "editor closes to Main on save")
 
             waitFor(message = { "endpoint persisted" }) {
                 runBlocking { ds.data.first() }[RecallPreferences.SYNC_ENDPOINT] == "https://sync.example/"

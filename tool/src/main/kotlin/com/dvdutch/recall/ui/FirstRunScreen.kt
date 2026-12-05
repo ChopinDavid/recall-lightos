@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -17,11 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.SealedLightActivity
-import com.thelightphone.sdk.rememberKeyboardOptions
+import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
-import com.thelightphone.sdk.ui.LightTextInputEditor
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
@@ -51,9 +49,6 @@ class FirstRunScreen(sealedActivity: SealedLightActivity) :
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.state.collectAsState()
-        val editing by viewModel.editing.collectAsState()
-        val editorSession by viewModel.editorSession.collectAsState()
-        val keyboardOptionsFlow = rememberKeyboardOptions()
 
         // The download completed — the collection is on disk; return to Home.
         LaunchedEffect(state.phase) {
@@ -66,42 +61,45 @@ class FirstRunScreen(sealedActivity: SealedLightActivity) :
                     .fillMaxSize()
                     .background(LightThemeTokens.colors.background),
             ) {
-                val field = editing
-                if (field != null) {
-                    val initial = when (field) {
-                        FirstRunField.Endpoint -> state.endpoint
-                        FirstRunField.Username -> state.username
-                        FirstRunField.Password -> state.password
-                    }
-                    LightTextInputEditor(
-                        title = field.title,
-                        editorKey = "${field.name}-$editorSession",
-                        keyboardOptionsFlow = keyboardOptionsFlow,
-                        state = rememberTextFieldState(initial),
-                        onSubmit = { viewModel.submitField(field, it) },
-                        onBack = viewModel::cancelEdit,
-                        submitIcon = LightIcons.ACCEPT,
-                        modifier = Modifier.fillMaxSize(),
+                Column(modifier = Modifier.fillMaxSize()) {
+                    LightTopBar(
+                        center = LightTopBarCenter.Text("Welcome"),
+                        modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                     )
-                } else {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        LightTopBar(
-                            center = LightTopBarCenter.Text("Welcome"),
-                            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+                    when (val phase = state.phase) {
+                        is FirstRunPhase.Downloading -> CenteredMessage("downloading your collection…")
+                        is FirstRunPhase.Done -> CenteredMessage("done")
+                        else -> IntroBody(
+                            state = state,
+                            failure = (phase as? FirstRunPhase.Failed)?.reason,
+                            onEdit = { field -> editField(field, state) },
+                            onDownload = viewModel::startDownload,
+                            onOpenHelp = { navigateTo(::SyncSetupScreen) },
                         )
-                        when (val phase = state.phase) {
-                            is FirstRunPhase.Downloading -> CenteredMessage("downloading your collection…")
-                            is FirstRunPhase.Done -> CenteredMessage("done")
-                            else -> IntroBody(
-                                state = state,
-                                failure = (phase as? FirstRunPhase.Failed)?.reason,
-                                onEdit = viewModel::openEditor,
-                                onDownload = viewModel::startDownload,
-                                onOpenHelp = { navigateTo(::SyncSetupScreen) },
-                            )
-                        }
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Opens the SDK's text entry for [field], straight from the tap. LightOS sends the user
+     * to the system keyboard when there is one and otherwise shows the embedded editor, so
+     * this code never has to care which.
+     */
+    private fun editField(field: FirstRunField, state: FirstRunState) {
+        val initial = when (field) {
+            FirstRunField.Endpoint -> state.endpoint
+            FirstRunField.Username -> state.username
+            FirstRunField.Password -> state.password
+        }
+        editText(
+            title = field.title,
+            text = initial,
+            submitIcon = LightIcons.ACCEPT,
+        ) { result ->
+            if (result is LightTextEditResult.Submitted) {
+                viewModel.submitField(field, result.text)
             }
         }
     }

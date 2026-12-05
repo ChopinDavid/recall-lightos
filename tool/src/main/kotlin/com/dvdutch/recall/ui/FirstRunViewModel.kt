@@ -47,23 +47,6 @@ class FirstRunViewModel(
     private val _state = MutableStateFlow(FirstRunState.initial(RecallPreferences.DEFAULT_SYNC_ENDPOINT))
     val state: StateFlow<FirstRunState> = _state.asStateFlow()
 
-    /** Which field editor is open, or null on the intro list. Mirrors Settings' modes. */
-    private val _editing = MutableStateFlow<FirstRunField?>(null)
-    val editing: StateFlow<FirstRunField?> = _editing.asStateFlow()
-
-    /** Bumped on each editor open so the SDK editor re-seeds its field. */
-    private val _editorSession = MutableStateFlow(0)
-    val editorSession: StateFlow<Int> = _editorSession.asStateFlow()
-
-    fun openEditor(field: FirstRunField) {
-        _editorSession.update { it + 1 }
-        _editing.value = field
-    }
-
-    fun cancelEdit() {
-        _editing.value = null
-    }
-
     fun submitField(field: FirstRunField, raw: CharSequence) {
         // The SDK editor inserts a newline for the return key and never trims; sanitize
         // at our boundary so a stray return or edge whitespace can't break sync login.
@@ -74,7 +57,6 @@ class FirstRunViewModel(
                 FirstRunField.Password -> it.copy(password = TextSanitizer.sanitizeCredential(raw))
             }
         }
-        _editing.value = null
     }
 
     /**

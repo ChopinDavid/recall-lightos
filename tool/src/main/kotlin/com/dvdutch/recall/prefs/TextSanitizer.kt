@@ -4,12 +4,13 @@ package com.dvdutch.recall.prefs
  * Pure, boundary sanitizer for every Recall text field (sync endpoint / username /
  * password, on both FirstRun and Settings).
  *
- * Why this exists: the Light SDK's full-screen text editor ([LightTextInputEditor])
- * treats the keyboard's return glyph as a NEWLINE INSERT — "submit" is the separate
+ * Why this exists: the Light SDK's text entry (`editText`, which opens the system
+ * keyboard or the embedded [LightTextInputEditor]) treats the return key as a NEWLINE INSERT
+ * unless it is asked for single-line entry — "submit" is the separate
  * bottom control. A user who taps return expecting "done" silently embeds a `\n`
  * into their credential, which then breaks sync login. Untrimmed leading/trailing
- * whitespace breaks login the same way. The SDK editor exposes no single-line /
- * imeDone option, so we sanitize in OUR layer, on every save/submit path.
+ * whitespace breaks login the same way. Whatever the keyboard does, we sanitize in OUR
+ * layer, on every save/submit path.
  *
  * Rules:
  *  - [sanitizeCredential]: strip ALL newline and control characters (anywhere),

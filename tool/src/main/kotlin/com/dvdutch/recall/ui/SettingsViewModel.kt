@@ -22,23 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Which sub-screen of Settings is on screen. Mirrors weather's mode enum. */
-sealed class SettingsMode {
-    /** The settings list: endpoint/username/password rows, Test-login action, status. */
-    data object Main : SettingsMode()
-
-    /** Full-screen editor for the sync endpoint. */
-    data object EditEndpoint : SettingsMode()
-
-    /** Full-screen editor for the sync username. */
-    data object EditUsername : SettingsMode()
-
-    /** Full-screen editor for the sync password. */
-    data object EditPassword : SettingsMode()
-}
-
 data class SettingsUiState(
-    val mode: SettingsMode = SettingsMode.Main,
     val endpoint: String = RecallPreferences.DEFAULT_SYNC_ENDPOINT,
     val username: String = "",
     val password: String = "",
@@ -47,8 +31,6 @@ data class SettingsUiState(
     /** The last clean sync time, shown as a relative label; null = never synced. */
     val lastSync: Long? = null,
     val testing: Boolean = false,
-    /** Bumped each time an editor opens so the SDK editor re-seeds its field. */
-    val editorSession: Int = 0,
 )
 
 /**
@@ -94,18 +76,6 @@ class SettingsViewModel(
         withContext(mainDispatcher) { _uiState.update(transform) }
     }
 
-    fun openEditEndpoint() = openEditor(SettingsMode.EditEndpoint)
-    fun openEditUsername() = openEditor(SettingsMode.EditUsername)
-    fun openEditPassword() = openEditor(SettingsMode.EditPassword)
-
-    private fun openEditor(mode: SettingsMode) {
-        _uiState.update { it.copy(mode = mode, editorSession = it.editorSession + 1) }
-    }
-
-    fun cancelEdit() {
-        _uiState.update { it.copy(mode = SettingsMode.Main) }
-    }
-
     // The SDK editor inserts a newline for the return key and never trims; sanitize
     // at our boundary so a stray return or edge whitespace can't break sync login.
     fun submitEndpoint(raw: CharSequence) =
@@ -122,7 +92,7 @@ class SettingsViewModel(
         value: String,
         apply: (SettingsUiState, String) -> SettingsUiState,
     ) {
-        _uiState.update { apply(it, value).copy(mode = SettingsMode.Main, statusLine = null) }
+        _uiState.update { apply(it, value).copy(statusLine = null) }
         persist(key, value)
     }
 

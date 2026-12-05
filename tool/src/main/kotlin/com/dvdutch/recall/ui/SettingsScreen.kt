@@ -7,18 +7,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.SealedLightActivity
-import com.thelightphone.sdk.rememberKeyboardOptions
+import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightText
-import com.thelightphone.sdk.ui.LightTextInputEditor
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
@@ -31,8 +29,8 @@ import com.thelightphone.sdk.ui.gridUnitsAsDp
  * Recall settings, sync-era: the sync endpoint, username and password (masked),
  * a "Test login" action that runs a real `syncLogin` and reports the outcome via
  * [SettingsMessages], a last-sync line, and the dev row into the render gallery.
- * Mirrors the weather example's Screen/ViewModel pairing and its mode-based
- * full-screen text editing.
+ * Mirrors the weather example's Screen/ViewModel pairing; text entry goes through the
+ * SDK's [editText], opened straight from the row tap.
  *
  * The initial screen is [RecallHomeScreen]; Settings is reached from there via the
  * gear row.
@@ -50,7 +48,6 @@ class SettingsScreen(sealedActivity: SealedLightActivity) :
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
-        val keyboardOptionsFlow = rememberKeyboardOptions()
 
         LightTheme(colors = themeColors) {
             Box(
@@ -58,74 +55,44 @@ class SettingsScreen(sealedActivity: SealedLightActivity) :
                     .fillMaxSize()
                     .background(LightThemeTokens.colors.background),
             ) {
-                when (state.mode) {
-                    is SettingsMode.EditEndpoint -> FieldEditor(
-                        title = "Sync endpoint",
-                        editorKey = "endpoint-${state.editorSession}",
-                        initial = state.endpoint,
-                        keyboardOptionsFlow = keyboardOptionsFlow,
-                        onSubmit = viewModel::submitEndpoint,
-                        onBack = viewModel::cancelEdit,
-                    )
-
-                    is SettingsMode.EditUsername -> FieldEditor(
-                        title = "Sync username",
-                        editorKey = "username-${state.editorSession}",
-                        initial = state.username,
-                        keyboardOptionsFlow = keyboardOptionsFlow,
-                        onSubmit = viewModel::submitUsername,
-                        onBack = viewModel::cancelEdit,
-                    )
-
-                    is SettingsMode.EditPassword -> FieldEditor(
-                        title = "Sync password",
-                        editorKey = "password-${state.editorSession}",
-                        initial = state.password,
-                        keyboardOptionsFlow = keyboardOptionsFlow,
-                        onSubmit = viewModel::submitPassword,
-                        onBack = viewModel::cancelEdit,
-                    )
-
-                    is SettingsMode.Main -> SettingsMain(
-                        endpoint = state.endpoint,
-                        username = state.username,
-                        password = state.password,
-                        statusLine = state.statusLine,
-                        lastSync = state.lastSync,
-                        testing = state.testing,
-                        onBack = { goBack() },
-                        onEditEndpoint = viewModel::openEditEndpoint,
-                        onEditUsername = viewModel::openEditUsername,
-                        onEditPassword = viewModel::openEditPassword,
-                        onTestLogin = viewModel::testLogin,
-                        onOpenGallery = { navigateTo(::GalleryScreen) },
-                        onOpenHelp = { navigateTo(::SyncSetupScreen) },
-                    )
-                }
+                SettingsMain(
+                    endpoint = state.endpoint,
+                    username = state.username,
+                    password = state.password,
+                    statusLine = state.statusLine,
+                    lastSync = state.lastSync,
+                    testing = state.testing,
+                    onBack = { goBack() },
+                    onEditEndpoint = {
+                        editField("Sync endpoint", state.endpoint, viewModel::submitEndpoint)
+                    },
+                    onEditUsername = {
+                        editField("Sync username", state.username, viewModel::submitUsername)
+                    },
+                    onEditPassword = {
+                        editField("Sync password", state.password, viewModel::submitPassword)
+                    },
+                    onTestLogin = viewModel::testLogin,
+                    onOpenGallery = { navigateTo(::GalleryScreen) },
+                    onOpenHelp = { navigateTo(::SyncSetupScreen) },
+                )
             }
         }
     }
-}
 
-@Composable
-private fun FieldEditor(
-    title: String,
-    editorKey: String,
-    initial: String,
-    keyboardOptionsFlow: kotlinx.coroutines.flow.StateFlow<com.thelightphone.lp3Keyboard.ui.KeyboardOptions>,
-    onSubmit: (CharSequence) -> Unit,
-    onBack: () -> Unit,
-) {
-    LightTextInputEditor(
-        title = title,
-        editorKey = editorKey,
-        keyboardOptionsFlow = keyboardOptionsFlow,
-        state = rememberTextFieldState(initial),
-        onSubmit = onSubmit,
-        onBack = onBack,
-        submitIcon = LightIcons.ACCEPT,
-        modifier = Modifier.fillMaxSize(),
-    )
+    /**
+     * Opens the SDK's text entry for one field, straight from the row tap. LightOS sends the
+     * user to the system keyboard when there is one and otherwise shows the embedded editor.
+     */
+    private fun editField(title: String, current: String, onSubmit: (CharSequence) -> Unit) {
+        editText(
+            title = title,
+            text = current,
+            submitIcon = LightIcons.ACCEPT,
+        ) { result ->
+            if (result is LightTextEditResult.Submitted) onSubmit(result.text)
+        }
+    }
 }
 
 @Composable

@@ -37,11 +37,11 @@ import com.dvdutch.recall.study.FailCause
 import com.dvdutch.recall.study.StudyState
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightText
-import com.thelightphone.sdk.ui.LightTextInputEditor
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
@@ -80,9 +80,6 @@ class StudyScreen(
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.state.collectAsState()
         val mediaLoader by viewModel.mediaLoader.collectAsState()
-        val typeAnswerEditing by viewModel.typeAnswerEditing.collectAsState()
-        val typeAnswerSession by viewModel.typeAnswerSession.collectAsState()
-        val keyboardOptionsFlow = com.thelightphone.sdk.rememberKeyboardOptions()
 
         // Whether the card-actions menu (bury / suspend / mark) is open. Local UI state:
         // it only ever opens over a live card and closes the moment an action fires.
@@ -105,24 +102,6 @@ class StudyScreen(
 
         CompositionLocalProvider(LocalDisclosureState provides disclosures) {
         LightTheme(colors = themeColors) {
-            // The full-screen type-answer editor takes over when open — the same SDK editor
-            // FirstRun/Settings use. It starts empty each open (bumped session key) and is
-            // sanitized on submit (interior spaces kept; newlines stripped).
-            if (typeAnswerEditing) {
-                LightTextInputEditor(
-                    title = "Type your answer",
-                    editorKey = "type-answer-$typeAnswerSession",
-                    keyboardOptionsFlow = keyboardOptionsFlow,
-                    state = androidx.compose.foundation.text.input.rememberTextFieldState(""),
-                    onSubmit = { viewModel.submitTypeAnswer(it) },
-                    onBack = viewModel::cancelTypeAnswer,
-                    submitIcon = LightIcons.ACCEPT,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(LightThemeTokens.colors.background),
-                )
-                return@LightTheme
-            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -183,7 +162,7 @@ class StudyScreen(
                         // A type-answer card ({{type:Field}}) shows the TYPE ANSWER row above
                         // REVEAL; a normal card leaves this null and shows no affordance.
                         onTypeAnswer = if (s.typeAnswerExpected != null) {
-                            { viewModel.openTypeAnswerEditor() }
+                            { openTypeAnswerEditor() }
                         } else {
                             null
                         },
@@ -234,6 +213,22 @@ class StudyScreen(
                 }
             }
         }
+        }
+    }
+
+    /**
+     * Opens the SDK's text entry for a type-answer card, straight from the TYPE ANSWER tap.
+     * LightOS sends the user to the system keyboard when there is one and otherwise shows the
+     * embedded editor. It starts empty each time; cancelling leaves the front unrevealed, and
+     * submitting records the answer and reveals the back ([StudyViewModel.submitTypeAnswer]).
+     */
+    private fun openTypeAnswerEditor() {
+        editText(
+            title = "Type your answer",
+            text = "",
+            submitIcon = LightIcons.ACCEPT,
+        ) { result ->
+            if (result is LightTextEditResult.Submitted) viewModel.submitTypeAnswer(result.text)
         }
     }
 }

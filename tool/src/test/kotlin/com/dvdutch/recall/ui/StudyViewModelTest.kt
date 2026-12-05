@@ -276,13 +276,8 @@ class StudyViewModelTest {
             vm.begin()
             waitFor { vm.state.value is StudyState.ShowingFront }
 
-            vm.openTypeAnswerEditor()
-            assertTrue(vm.typeAnswerEditing.value)
-            val session = vm.typeAnswerSession.value
-
             // Submit alone must auto-reveal — no separate reveal() call.
             vm.submitTypeAnswer("paris")
-            assertTrue(!vm.typeAnswerEditing.value, "submit closes the editor")
             waitFor(message = { "auto-revealed to back" }) { vm.state.value is StudyState.ShowingBack }
             waitFor(message = { "compare called" }) { env.api.compareArgs.isNotEmpty() }
             assertEquals(Triple("Paris", "paris", false), env.api.compareArgs.single())
@@ -299,26 +294,6 @@ class StudyViewModelTest {
             vm.reveal()
             waitFor { vm.state.value is StudyState.ShowingBack }
             assertEquals(1, env.api.compareArgs.size, "the typed answer must not leak to card 2")
-            assertTrue(vm.typeAnswerSession.value >= session)
-        }
-    }
-
-    // Cancelling the editor (△ not pressed) must NOT reveal: the front stays up unrevealed and
-    // no compare is made, so a typed-but-cancelled attempt never grades or diffs.
-    @Test
-    fun `cancelTypeAnswer leaves the front unrevealed`() {
-        withVm { vm, env ->
-            env.api.startScript.add(StudyStartResponse(counts(new = 1), SyncInfo(true, "ok")))
-            env.api.queueScript.add(QueueResponse(listOf(card(1, type = "Paris")), counts(new = 1)))
-            vm.begin()
-            waitFor { vm.state.value is StudyState.ShowingFront }
-
-            vm.openTypeAnswerEditor()
-            vm.cancelTypeAnswer()
-
-            assertTrue(!vm.typeAnswerEditing.value, "cancel closes the editor")
-            assertTrue(vm.state.value is StudyState.ShowingFront, "cancel must not reveal the back")
-            assertTrue(env.api.compareArgs.isEmpty(), "cancel must not run a compare")
         }
     }
 
@@ -397,23 +372,6 @@ class StudyViewModelTest {
 
             vm.finishSession()
             waitFor(message = { "finished on leave" }) { env.api.finishCalls == 2 }
-        }
-    }
-
-    // cancelTypeAnswer closes the editor without recording anything.
-    @Test
-    fun `cancelTypeAnswer closes the editor`() {
-        withVm { vm, env ->
-            env.api.startScript.add(StudyStartResponse(counts(new = 1), SyncInfo(true, "ok")))
-            env.api.queueScript.add(QueueResponse(listOf(card(1, type = "Paris")), counts(new = 1)))
-            vm.begin()
-            waitFor { vm.state.value is StudyState.ShowingFront }
-            vm.openTypeAnswerEditor()
-            assertTrue(vm.typeAnswerEditing.value)
-
-            vm.cancelTypeAnswer()
-
-            assertTrue(!vm.typeAnswerEditing.value)
         }
     }
 
