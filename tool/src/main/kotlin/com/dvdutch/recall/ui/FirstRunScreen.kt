@@ -96,6 +96,9 @@ class FirstRunScreen(sealedActivity: SealedLightActivity) :
         editText(
             title = field.title,
             text = initial,
+            // SDK 0.4.x capitalizes by default; the 0.2.0 editor never did, and URLs and
+            // credentials are case-sensitive, so keep typing exactly as entered.
+            autoCapitalize = false,
             submitIcon = LightIcons.ACCEPT,
         ) { result ->
             if (result is LightTextEditResult.Submitted) {

@@ -226,6 +226,9 @@ class StudyScreen(
         editText(
             title = "Type your answer",
             text = "",
+            // SDK 0.4.x capitalizes by default; the 0.2.0 editor never did. Anki compares
+            // typed answers case-sensitively, so a forced capital would mark them wrong.
+            autoCapitalize = false,
             submitIcon = LightIcons.ACCEPT,
         ) { result ->
             if (result is LightTextEditResult.Submitted) viewModel.submitTypeAnswer(result.text)
