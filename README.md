@@ -52,6 +52,8 @@ Scheduling configuration, including FSRS parameters, desired retention, and opti
 
 **0.1.0**: feature-complete for review-only studying, and smoke-tested end-to-end on the minified release build against a self-hosted sync server on the Light Phone III emulator. Submitted to Light's Tool Library; not yet distributed.
 
+**0.1.1**: rebuilt against Light SDK 0.4.2; text entry now goes through `editText`, so Recall picks up LightOS's system keyboard automatically once it ships (and falls back to the embedded keyboard until then).
+
 Known limitations: content that requires a browser engine doesn't render (deck `<script>`s, full MathJax typesetting, CSS-layout-art decks); TTS-only audio is unsupported.
 
 ## Layout
