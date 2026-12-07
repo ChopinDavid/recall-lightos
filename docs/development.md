@@ -82,4 +82,12 @@ git remote add upstream https://github.com/lightphone/light-sdk.git   # once
 git fetch upstream && git merge upstream/main
 ```
 
-On conflicts, keep Recall's side of `tool/build.gradle.kts`, `tool/lighttool.toml` and `README.md`. Upstream's versions belong to its sample tool (for example its `uploadTool` task), so don't bring them into Recall's build script. Light's build server reads `sdkVersion` in `gradle.properties` plus `tool/lighttool.toml`, `tool/build.gradle.kts` and `tool/src/main/` ([required files](repo/README.md#required-files)), so the merge is what moves Recall to the new SDK. Bump `versionCode` and `versionName` in `tool/lighttool.toml` for each release.
+Upstream's `tool/` is its sample tool. On conflicts, keep Recall's side of `tool/build.gradle.kts`, `tool/lighttool.toml` and `README.md` (the sample's build script, with its `uploadTool` task, doesn't belong in Recall's), and don't let sample files land under `tool/src/main`: anything there ships in Recall, and Light asks tools not to use its `com.thelightphone` package prefix. Upstream's release automation (`.github/workflows/release.yml`, `release-preview.yml`, `.github/scripts/` and the "Release script tests" step in `pr-check.yml`) releases the SDK itself, so if a merge brings it back, delete it again.
+
+Light's build server reads `sdkVersion` in `gradle.properties` plus `tool/lighttool.toml`, `tool/build.gradle.kts` and `tool/src/main/` ([required files](repo/README.md#required-files)), so the merge is what moves Recall to the new SDK. Land it on `main` with a merge commit or a fast-forward: squash or rebase merging drops upstream's history, and the next SDK merge then conflicts everywhere.
+
+## Releasing
+
+1. Bump `versionCode` and `versionName` in `tool/lighttool.toml`. Light's dashboard only accepts a `versionCode` higher than the last version listed there.
+2. Merge to `main`, tag that commit `vX.Y.Z` and push the tag.
+3. On [Light's dashboard](https://dashboard.thelightphone.com/), open the tool's page, choose **Submit build**, and enter the tag as the git ref with a short changelog. Light builds `:tool:assembleRelease` from that commit against its own copy of the SDK and signs the APK; `scripts/recall-check.sh` ends with the same build ([submitting your tool](https://github.com/lightphone/light-sdk#submitting-your-tool)).
