@@ -72,6 +72,7 @@ Both modes clear Recall's data on the emulator, need port 8080 free, and set the
 - **Text entry** goes through `LightScreen.editText`. With LightOS's keyboard app it opens that; otherwise the SDK's editor appears on a screen of its own, which hides the calling screen. The study screen ends the session when it's hidden, so it marks its type-answer editor (`StudyViewModel.startTypeAnswer`) to keep the session open and skip the pause checkpoint while you type.
 - **`autoCapitalize = false`** on every field: the 0.2.0 editor never capitalized, and URLs, credentials and typed answers are case-sensitive.
 - **The card renderer** is parity-tested against a Python reference (`tool/src/test/resources/parity`). Underline (`<u>`, `<ins>`) is a Kotlin-only addition the reference doesn't emit.
+- **No `@EntryPoint`.** Recall doesn't use push notifications, alerts or the Tool Manager, so it has none and the SDK uses its defaults. Keep Recall's code in `com.dvdutch.recall`: Light asks tools not to use its `com.thelightphone` package prefix (0.1.0 still carried the SDK sample's `com.thelightphone.sample.ToolEntryPoint`).
 
 ## Updating the Light SDK
 

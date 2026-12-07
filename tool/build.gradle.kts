@@ -155,15 +155,14 @@ val recallProguardRules: File = layout.buildDirectory.file("generated/recall-pro
 #       .getField("INSTANCE")
 #     .getMethod("getInitialScreenFactory" / "getEntryPoint" / "getJobs")
 # The generated registry object + those accessors must be kept by name, and the
-# classes it references by FQCN (our @InitialScreen screen, @LightEntryPoint,
-# @LightJob handler) must survive since only the generated (reflected) code
-# reaches them.
+# classes it references by FQCN (our @InitialScreen screen and @LightJob handler;
+# Recall has no @EntryPoint) must survive since only the generated (reflected)
+# code reaches them.
 -keep class com.thelightphone.sdk.generated.LightSdkRegistry { *; }
 -keep class com.thelightphone.sdk.generated.** { *; }
 
 # Our reflected entry classes (referenced only from the generated registry):
 -keep class com.dvdutch.recall.ui.RecallHomeScreen { *; }
--keep class com.thelightphone.sample.ToolEntryPoint { *; }
 -keep class com.dvdutch.recall.engine.PeriodicSync { *; }
 -keep class com.dvdutch.recall.engine.PeriodicSyncKt { *; }
 
