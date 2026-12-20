@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -39,12 +40,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
@@ -67,6 +71,7 @@ import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import java.text.BreakIterator
 
 /** Relative font size applied to `small` runs so it scales with the base style. */
 private const val SMALL_TEXT_SCALE = 0.8f
@@ -125,6 +130,19 @@ private const val AUDIO_GLYPH_INK_OFFSET_EM = 0.20f
 
 /** The inlineContent id for the audio-replay glyph at track [track] within a text node. */
 internal fun audioInlineId(track: Int): String = "audio:$track"
+
+/**
+ * The audio glyph's placeholder box, in em of the line's text: slightly wider than the text
+ * size, for headroom against clipping, and scaling with the text it sits in.
+ */
+private const val AUDIO_GLYPH_BOX_EM = 1.3f
+
+/** The placeholder an inline audio glyph takes in its line (see [audioInlineContent]). */
+private fun audioPlaceholder(): Placeholder = Placeholder(
+    width = AUDIO_GLYPH_BOX_EM.em,
+    height = AUDIO_GLYPH_BOX_EM.em,
+    placeholderVerticalAlign = PlaceholderVerticalAlign.AboveBaseline,
+)
 
 /**
  * How far each list level steps its items in, in em of the card base text (a browser's
@@ -224,6 +242,12 @@ private fun clozeToAnnotatedString(node: ClozeNode): AnnotatedString = buildAnno
  * Renders an [AnnotatedString] with the design system's body ("copy") typography
  * and primary content color — the AnnotatedString analogue of [LightText], which
  * only accepts a plain [String].
+ *
+ * Words are kept whole: when a word is wider than the block (a long word in the LP3's
+ * narrow column, or in a deck's large word slot), Android would break it between two
+ * letters wherever the line ran out. Instead the block is set a little smaller, just enough
+ * for its widest word to fit on a line ([wordFitScale]), down to [MIN_WORD_FIT] of its size;
+ * only a word too long even then still breaks.
  */
 @Composable
 private fun LightAnnotatedCopy(
@@ -233,19 +257,104 @@ private fun LightAnnotatedCopy(
     // Task 1: a bounded font multiplier on the base copy size (1 = no scaling). Both
     // fontSize AND lineHeight scale so the line box tracks the shrunken/grown text.
     scale: Float = 1f,
-    // Inline replay: the map of audio-glyph inlineContent placeholders this string
-    // references (empty for a plain text block), keyed by [audioInlineId].
-    inlineContent: Map<String, InlineTextContent> = emptyMap(),
+    // Inline replay: the runs whose audio glyphs this string references (none for a plain
+    // text block), and what a tap on one of them plays (see [audioInlineContent]).
+    audioRuns: List<TextRun> = emptyList(),
+    onPlayTrack: (Int) -> Unit = {},
 ) {
-    Text(
-        text = annotated,
-        modifier = modifier,
-        color = LightThemeTokens.colors.content,
-        // Fix C: uniform line boxes so a combining accent can't inflate a line's gap.
-        style = cardCopyStyle(LightThemeTokens.typography.copy).scaledBy(scale),
-        textAlign = align.toTextAlign(),
-        inlineContent = inlineContent,
-    )
+    // Fix C: uniform line boxes so a combining accent can't inflate a line's gap.
+    val style = cardCopyStyle(LightThemeTokens.typography.copy).scaledBy(scale)
+    // propagateMinConstraints: the text keeps the exact width a fillMaxWidth or weight gives
+    // this block, so text-align still bites, and wraps its content otherwise, as it did before.
+    BoxWithConstraints(modifier, propagateMinConstraints = true) {
+        val measurer = rememberTextMeasurer()
+        val maxWidth = constraints.maxWidth
+        val fit = remember(annotated, style, maxWidth) { wordFitScale(measurer, annotated, style, maxWidth) }
+        Text(
+            text = annotated,
+            color = LightThemeTokens.colors.content,
+            style = style.scaledBy(fit),
+            textAlign = align.toTextAlign(),
+            inlineContent = audioInlineContent(audioRuns, scale * fit, onPlayTrack),
+        )
+    }
+}
+
+/** The smallest share of its size a block of card text is set at to keep its words whole. */
+internal const val MIN_WORD_FIT = 0.6f
+
+/** Room left beside a fitted word, so rounding in the font's metrics can't break it again. */
+private const val WORD_FIT_MARGIN = 0.98f
+
+/** Most layouts [wordFitScale] tries before settling. */
+private const val WORD_FIT_PASSES = 3
+
+/**
+ * The share of [style]'s size at which [text] fits [maxWidth] without breaking a word
+ * between two letters: 1 when it already does (nearly always) or nothing bounds the width,
+ * else small enough for its widest broken word to fit a line, never below [MIN_WORD_FIT].
+ * Measured the way [Text] lays the block out, inline audio glyphs included.
+ */
+internal fun wordFitScale(measurer: TextMeasurer, text: AnnotatedString, style: TextStyle, maxWidth: Int): Float {
+    if (maxWidth == Constraints.Infinity || maxWidth <= 0 || text.isEmpty()) return 1f
+    val placeholders = text.getStringAnnotations(0, text.length)
+        .filter { it.item.startsWith(AUDIO_INLINE_ID_PREFIX) }
+        .map { AnnotatedString.Range(audioPlaceholder(), it.start, it.end) }
+    val placeholderEdges = placeholders.flatMap { listOf(it.start, it.end) }.toSet()
+    var fit = 1f
+    repeat(WORD_FIT_PASSES) {
+        val layout = measurer.measure(
+            text,
+            style.scaledBy(fit),
+            placeholders = placeholders,
+            constraints = Constraints(maxWidth = maxWidth),
+        )
+        val lineEnds = (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+        val breaks = midWordBreaks(text.text, lineEnds, placeholderEdges)
+        if (breaks.isEmpty() || fit <= MIN_WORD_FIT) return fit
+        // The widest word that broke, set whole on one line at the current size.
+        val widest = wordRangesAround(text.text, breaks).maxOf { range ->
+            measurer.measure(text.subSequence(range.first, range.last + 1), style.scaledBy(fit), softWrap = false)
+                .size.width
+        }
+        // Wider than the line, or it couldn't have broken; otherwise leave the layout be.
+        if (widest <= maxWidth) return fit
+        fit = (fit * maxWidth / widest * WORD_FIT_MARGIN).coerceAtLeast(MIN_WORD_FIT)
+    }
+    return fit
+}
+
+/** The prefix of every inline audio glyph's id ([audioInlineId]). */
+private const val AUDIO_INLINE_ID_PREFIX = "audio:"
+
+/**
+ * Where [text]'s lines end in the middle of a word. [lineEnds] are the offsets the lines
+ * after the first begin at; a mid-word one isn't a line-break opportunity under Unicode's
+ * rules (spaces, hyphens, between ideographs, Thai word ends, …), so the line was broken
+ * there only because the word didn't fit. Breaks at [placeholderEdges] (an inline glyph's)
+ * don't count: layout may break around those. Pure and unit-tested.
+ */
+fun midWordBreaks(text: String, lineEnds: List<Int>, placeholderEdges: Set<Int> = emptySet()): List<Int> {
+    if (text.isEmpty()) return emptyList()
+    val opportunities = BreakIterator.getLineInstance().apply { setText(text) }
+    return lineEnds.filter { end ->
+        end in 1 until text.length && end !in placeholderEdges && !opportunities.isBoundary(end)
+    }
+}
+
+/**
+ * The whole word around each of [breaks] (mid-word line ends, see [midWordBreaks]): from the
+ * line-break opportunity before it to the one after, without trailing spaces, once per word.
+ * Pure and unit-tested.
+ */
+fun wordRangesAround(text: String, breaks: List<Int>): List<IntRange> {
+    val opportunities = BreakIterator.getLineInstance().apply { setText(text) }
+    return breaks.map { at ->
+        val start = opportunities.preceding(at).coerceAtLeast(0)
+        var end = opportunities.following(at).let { if (it == BreakIterator.DONE) text.length else it }
+        while (end > start + 1 && text[end - 1].isWhitespace()) end--
+        start until end
+    }.distinct()
 }
 
 /**
@@ -264,17 +373,10 @@ private fun audioInlineContent(
 ): Map<String, InlineTextContent> {
     val tracks = runs.mapNotNull { it.audioTrack }
     if (tracks.isEmpty()) return emptyMap()
-    // Glyph box slightly wider than the line text size (headroom against clipping);
-    // tracks the node scale so it matches shrunken/grown text.
-    val glyphEm = 1.3f
+    // The glyph's box is in em, so it follows the node's scale (and any word fit) with the
+    // text; the glyph drawn in it is set at [scale] to match.
     return tracks.associate { track ->
-        audioInlineId(track) to InlineTextContent(
-            Placeholder(
-                width = glyphEm.em,
-                height = glyphEm.em,
-                placeholderVerticalAlign = PlaceholderVerticalAlign.AboveBaseline,
-            ),
-        ) {
+        audioInlineId(track) to InlineTextContent(audioPlaceholder()) {
             // The content fills the placeholder box (sized in em, above); the whole box is the
             // tap target. Padding on the outer box would inflate the placeholder, so the ≥44dp
             // reach comes from the surrounding line height plus the box itself — comfortably
@@ -356,7 +458,8 @@ fun RenderNodeView(
                 modifier = if (expandWidth) modifier.fillMaxWidth() else modifier,
                 align = node.align,
                 scale = node.scale,
-                inlineContent = audioInlineContent(node.runs, node.scale, onPlayTrack),
+                audioRuns = node.runs,
+                onPlayTrack = onPlayTrack,
             )
         }
 
@@ -485,7 +588,8 @@ private fun ListItemBlock(
                 modifier = if (expandWidth) Modifier.weight(1f) else Modifier,
                 align = node.align,
                 scale = node.scale,
-                inlineContent = audioInlineContent(body, node.scale, onPlayTrack),
+                audioRuns = body,
+                onPlayTrack = onPlayTrack,
             )
         }
     }
@@ -565,7 +669,8 @@ private fun DetailsBlock(
                         modifier = if (expandWidth) Modifier.weight(1f) else Modifier,
                         align = node.align,
                         scale = node.scale,
-                        inlineContent = audioInlineContent(summaryText, node.scale, onPlayTrack),
+                        audioRuns = summaryText,
+                        onPlayTrack = onPlayTrack,
                     )
                 }
             }
