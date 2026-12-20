@@ -70,6 +70,11 @@ sealed interface StudyState {
         val reviewed: Int,
         val sync: com.dvdutch.recall.api.SyncInfo?,
         val counts: Counts?,
+        /**
+         * The deck's studying so far today (rslib's statistics), when the session ran out of
+         * cards; null when unavailable, or when the session was left early.
+         */
+        val today: com.dvdutch.recall.api.TodayStats? = null,
     ) : StudyState
 
     /** A bridge call failed. [retriable] distinguishes transient from terminal. */
@@ -228,7 +233,7 @@ class StudyMachine(
             buffer.addAll(response.cards)
             counts = response.counts
             engineHasUndoableOp = response.undoableAnswer
-            settle()
+            settleWithToday()
         }
     }
 
@@ -362,7 +367,7 @@ class StudyMachine(
                 buffer.addAll(response.cards)
                 counts = response.counts
                 engineHasUndoableOp = response.undoableAnswer
-                settle()
+                settleWithToday()
             }
         }
     }
@@ -422,7 +427,7 @@ class StudyMachine(
             counts = response.counts
             engineHasUndoableOp = response.undoableAnswer
         }
-        settle()
+        settleWithToday()
     }
 
     /**
@@ -566,6 +571,24 @@ class StudyMachine(
             frontShownAtMs = nowMs()
             StudyState.ShowingFront(next, counts, undoAvailable(), currentMarked, next.typeAnswerExpected)
         }
+    }
+
+    /**
+     * [settle], and when that ran out of cards, add the deck's statistics for today to the
+     * done screen ([EngineApi.todayStats]). Statistics are a nicety: if the engine can't give
+     * them, the session finishes without them rather than failing.
+     */
+    private suspend fun settleWithToday() {
+        settle()
+        val done = _state.value as? StudyState.Finished ?: return
+        val today = try {
+            client.todayStats()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (today != null) _state.value = done.copy(today = today)
     }
 
     /**

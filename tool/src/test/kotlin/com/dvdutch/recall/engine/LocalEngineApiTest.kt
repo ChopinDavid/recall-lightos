@@ -601,6 +601,48 @@ class LocalEngineApiTest {
     }
 
     @Test
+    fun `todayStats reports today's answers in the current deck from rslib's statistics`() {
+        val deckId = seedNote("Today", "q1", "a1")
+        seedNote("Today", "q2", "a2")
+        selectDeck(deckId)
+        val cards = runBlocking { api.queue(20) }.cards
+        assertEquals(2, cards.size)
+        // Answered now, so the review log puts both answers in today.
+        val now = System.currentTimeMillis()
+        // A new card failed: counted, but not retention (it wasn't seen a day before).
+        val failed = AnswerIn("today-uuid-1", cards[0].cardId, "again", cards[0].states, 4_000, now)
+        assertEquals("applied", runBlocking { api.answer(listOf(failed)) }.single().status)
+        // A card scheduled as a review due today, passed: a young card's retention.
+        onEngine {
+            it.setDueDate(listOf(cards[1].cardId), "0", anki.config.OptionalStringConfigKey.getDefaultInstance())
+        }
+        val review = runBlocking { api.queue(20) }.cards.single { it.cardId == cards[1].cardId }
+        val passed = AnswerIn("today-uuid-2", review.cardId, "good", review.states, 6_000, now + 1)
+        assertEquals("applied", runBlocking { api.answer(listOf(passed)) }.single().status)
+
+        val today = runBlocking { api.todayStats() }
+
+        assertEquals(2, today.answers)
+        assertEquals(1, today.correct)
+        assertEquals(10_000L, today.answerMillis)
+        assertEquals(1, today.youngPassed)
+        assertEquals(0, today.youngFailed + today.maturePassed + today.matureFailed)
+    }
+
+    @Test
+    fun `todayStats leaves out other decks`() {
+        val studied = seedNote("TodayStudied", "q", "a")
+        selectDeck(studied)
+        val card = runBlocking { api.queue(20) }.cards.single()
+        val good = AnswerIn("today-uuid-3", card.cardId, "good", card.states, 2_000, System.currentTimeMillis())
+        assertEquals("applied", runBlocking { api.answer(listOf(good)) }.single().status)
+
+        selectDeck(seedNote("TodayUntouched", "q", "a"))
+
+        assertEquals(0, runBlocking { api.todayStats() }.answers)
+    }
+
+    @Test
     fun `studyStart selects the deck and reports counts with sync-not-configured`() {
         val deckId = seedNote("StudyDeck", "q", "a")
         val resp = runBlocking { api.studyStart(deckId) }

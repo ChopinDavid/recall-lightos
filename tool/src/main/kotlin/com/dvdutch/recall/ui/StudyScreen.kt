@@ -33,6 +33,7 @@ import com.dvdutch.recall.api.RenderNode
 import com.dvdutch.recall.api.RuleNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.SyncInfo
+import com.dvdutch.recall.api.TodayStats
 import com.dvdutch.recall.study.FailCause
 import com.dvdutch.recall.study.StudyState
 import com.thelightphone.sdk.LightScreen
@@ -41,6 +42,7 @@ import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
 import com.thelightphone.sdk.ui.LightIcons
+import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
@@ -202,6 +204,7 @@ class StudyScreen(
                         reviewed = s.reviewed,
                         sync = s.sync,
                         counts = s.counts,
+                        today = s.today,
                         onBack = { goBack() },
                     )
 
@@ -587,19 +590,68 @@ object FinishedCopy {
     }
 }
 
+/**
+ * The done screen's lines about today, from the deck's statistics ([TodayStats], rslib's own
+ * figures, as on Anki's statistics screen): how much was studied and for how long, how many
+ * answers were right, and today's true retention for young and mature cards. Nothing when
+ * nothing was studied in the deck today; the retention line only when cards seen a day or
+ * more before came up.
+ *
+ * Kept as a plain object (no Compose) so the copy is unit-tested on the JVM.
+ */
+object TodayCopy {
+    fun lines(today: TodayStats): List<String> {
+        if (today.answers <= 0) return emptyList()
+        val cards = if (today.answers == 1) "1 card" else "${today.answers} cards"
+        val again = today.answers - today.correct
+        val lines = mutableListOf(
+            "this deck today: $cards in ${duration(today.answerMillis)}",
+            "${percent(today.correct, today.answers)}% correct · $again again",
+        )
+        val young = today.youngPassed + today.youngFailed
+        val mature = today.maturePassed + today.matureFailed
+        val retention = buildList {
+            if (young > 0) add("${percent(today.youngPassed, young)}% young")
+            if (mature > 0) add("${percent(today.maturePassed, mature)}% mature")
+        }
+        if (retention.isNotEmpty()) lines += "retention: " + retention.joinToString(" · ")
+        return lines
+    }
+
+    /** Seconds under a minute, else whole minutes, as Anki words its own "studied today". */
+    internal fun duration(millis: Long): String {
+        val secs = (millis + 500) / 1000
+        return if (secs < 60) "${secs}s" else "${(secs + 30) / 60} min"
+    }
+
+    /**
+     * [part] of [whole] as a whole percentage that never rounds a miss away: 199 of 200 is
+     * 99%, not 100%, and 1 of 200 is 1%, not 0%.
+     */
+    internal fun percent(part: Int, whole: Int): Int {
+        val rounded = (part * 100.0 / whole).roundToInt()
+        return when {
+            part in 1 until whole -> rounded.coerceIn(1, 99)
+            else -> rounded
+        }
+    }
+}
+
 @Composable
 private fun androidx.compose.foundation.layout.ColumnScope.FinishedBody(
     reviewed: Int,
     sync: SyncInfo?,
     counts: Counts?,
+    today: TodayStats?,
     onBack: () -> Unit,
 ) {
     val lines = FinishedCopy.lines(reviewed, counts)
-    Column(
+    // Scrolls if today's figures and a long sync explanation together outgrow the screen.
+    LightScrollView(
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
-            .padding(horizontal = 1f.gridUnitsAsDp()),
+            .padding(start = 1f.gridUnitsAsDp()),
     ) {
         LightText(
             text = lines[0],
@@ -613,6 +665,16 @@ private fun androidx.compose.foundation.layout.ColumnScope.FinishedBody(
             lighten = true,
             modifier = Modifier.padding(top = 0.5f.gridUnitsAsDp()),
         )
+
+        // Today in this deck: a small block of its own under the session summary.
+        today?.let(TodayCopy::lines)?.forEachIndexed { i, line ->
+            LightText(
+                text = line,
+                variant = LightTextVariant.Copy,
+                lighten = true,
+                modifier = Modifier.padding(top = if (i == 0) 1f.gridUnitsAsDp() else 0.25f.gridUnitsAsDp()),
+            )
+        }
 
         sync?.let {
             LightText(

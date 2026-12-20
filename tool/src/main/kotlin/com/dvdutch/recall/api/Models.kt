@@ -110,3 +110,26 @@ data class SyncInfo(val synced: Boolean, val detail: String)
 
 @Serializable
 data class StudyStartResponse(val counts: Counts, val sync: SyncInfo)
+
+/**
+ * A deck's studying so far today, in rslib's own figures: the ones Anki's statistics screen
+ * shows under "Today" and in today's row of its True Retention table. The day starts at the
+ * collection's rollover hour, as Anki's does.
+ */
+@Serializable
+data class TodayStats(
+    /** Cards answered today, every answer counted (Anki leaves out manual reschedules). */
+    val answers: Int,
+    /** Time spent answering them. */
+    @SerialName("answer_millis") val answerMillis: Long,
+    /** Answers other than Again. */
+    val correct: Int,
+    /**
+     * True retention: answers to cards last seen a day or more before, passed or failed
+     * (Again), split at Anki's 21-day line between young and mature cards.
+     */
+    @SerialName("young_passed") val youngPassed: Int,
+    @SerialName("young_failed") val youngFailed: Int,
+    @SerialName("mature_passed") val maturePassed: Int,
+    @SerialName("mature_failed") val matureFailed: Int,
+)
