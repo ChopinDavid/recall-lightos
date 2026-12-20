@@ -94,7 +94,27 @@ data class AnswerIn(
 )
 
 @Serializable
-data class AnswerResult(val uuid: String, val status: String)
+data class AnswerResult(
+    val uuid: String,
+    val status: String,
+    // Set when this answer made the card a leech, saying what rslib did about it under the
+    // deck's options. Additive with a safe default: null for every other answer.
+    val leech: Leech? = null,
+)
+
+/**
+ * What rslib did to a card that just became a leech. The leech threshold and action come from
+ * the card's deck options (set in Anki desktop and synced): rslib always tags the note
+ * "leech", and suspends the card too when the action is "Suspend Card".
+ */
+@Serializable
+enum class Leech {
+    /** Tagged "leech" and left in the queue (the "Tag Only" leech action). */
+    @SerialName("tagged") TAGGED,
+
+    /** Tagged "leech" and suspended (the "Suspend Card" leech action). */
+    @SerialName("suspended") SUSPENDED,
+}
 
 @Serializable
 data class StatusResponse(

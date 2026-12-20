@@ -6,6 +6,7 @@ import com.dvdutch.recall.api.EngineApi
 import com.dvdutch.recall.api.BridgeError
 import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.Counts
+import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.QueueResponse
 import com.dvdutch.recall.api.StudyStartResponse
 import com.dvdutch.recall.api.SyncInfo
@@ -216,6 +217,43 @@ class StudyMachineTest {
         val state = m.state.value
         assertTrue(state is StudyState.ShowingFront, "was $state")
         assertEquals(2L, state.card.cardId) // advanced to next card
+    }
+
+    // A grade that makes its card a leech carries the engine's report onto the next card's
+    // front and back (the screen says so there); the next grade replaces it.
+    @Test
+    fun leechReportShowsOnTheNextCardUntilItIsGraded() = runBlocking {
+        val bridge = FakeBridge()
+        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(review = 3), sync)))
+        bridge.queueScript.add(
+            FakeBridge.Outcome.Ok(
+                QueueResponse(listOf(card(1, "s1"), card(2, "s2"), card(3, "s3")), counts(review = 3)),
+            ),
+        )
+        // Each grade leaves fewer than 5 buffered, so each prefetches; nothing new comes back.
+        repeat(2) { bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(review = 2)))) }
+        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied", Leech.SUSPENDED))))
+        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u2", "applied"))))
+        val m = machine(bridge, uuid = uuids("u1", "u2"))
+        m.start()
+        assertNull((m.state.value as StudyState.ShowingFront).leech)
+
+        m.reveal()
+        m.grade("again")
+
+        val next = m.state.value
+        assertTrue(next is StudyState.ShowingFront, "was $next")
+        assertEquals(2L, next.card.cardId)
+        assertEquals(Leech.SUSPENDED, next.leech)
+        m.reveal()
+        assertEquals(Leech.SUSPENDED, (m.state.value as StudyState.ShowingBack).leech)
+
+        m.grade("good")
+
+        val after = m.state.value
+        assertTrue(after is StudyState.ShowingFront, "was $after")
+        assertEquals(3L, after.card.cardId)
+        assertNull(after.leech)
     }
 
     // queue exhaustion (buffer empty + empty counts) -> Finished with reviewed count.

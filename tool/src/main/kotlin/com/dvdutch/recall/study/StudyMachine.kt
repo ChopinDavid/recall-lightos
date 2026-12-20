@@ -5,6 +5,7 @@ import com.dvdutch.recall.api.EngineApi
 import com.dvdutch.recall.api.BridgeError
 import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.Counts
+import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.RenderNode
 import com.dvdutch.recall.engine.parseTypeAnswerDiff
 import kotlinx.coroutines.CancellationException
@@ -39,6 +40,8 @@ sealed interface StudyState {
          * affordance; normal cards leave it null and show no prompt.
          */
         val typeAnswerExpected: String? = null,
+        /** Set when the previous grade made that card a leech (see [StudyMachine.grade]). */
+        val leech: Leech? = null,
     ) : StudyState
 
     /**
@@ -58,6 +61,8 @@ sealed interface StudyState {
          * without typing. Null for a normal card.
          */
         val typeAnswer: TypeAnswerReveal? = null,
+        /** Set when the previous grade made that card a leech (see [StudyMachine.grade]). */
+        val leech: Leech? = null,
     ) : StudyState
 
     /**
@@ -204,6 +209,14 @@ class StudyMachine(
     private var retainedBack: StudyState.ShowingBack? = null
 
     /**
+     * What the last grade did to its card if it made it a leech, as the engine reported it
+     * ([com.dvdutch.recall.api.AnswerResult.leech]). Carried on the next card's front and
+     * back so the screen can say so (AnkiDroid shows the same message), and replaced by the
+     * next grade; undo, bury, suspend and a restart clear it.
+     */
+    private var leech: Leech? = null
+
+    /**
      * Begins (or restarts) the session: `studyStart` then the first `queue` fetch.
      * Idempotent restart semantics — a retry after a mid-session failure clears the
      * stale [buffer] and any [retainedBack] first, then fetches fresh, so leftover
@@ -222,6 +235,7 @@ class StudyMachine(
         // grade this session re-arms it.
         answeredThisSession = false
         engineHasUndoableOp = false
+        leech = null
         guard {
             client.studyStart(deckId)
             val response = client.queue()
@@ -261,7 +275,7 @@ class StudyMachine(
         shownAtMs = nowMs()
         val reveal = resolveTypeAnswer(current.card)
         _state.value = StudyState.ShowingBack(
-            current.card, current.counts, shownAtMs, undoAvailable(), currentMarked, reveal,
+            current.card, current.counts, shownAtMs, undoAvailable(), currentMarked, reveal, leech,
         )
     }
 
@@ -314,7 +328,8 @@ class StudyMachine(
         // result) leaves it available to re-grade; cleared once a grade advances.
         retainedBack = back
         guard {
-            val result = client.answer(listOf(answer)).firstOrNull()?.status
+            val answered = client.answer(listOf(answer)).firstOrNull()
+            val result = answered?.status
             if (result == "error") {
                 // Keep the card retained so the grade can be re-posted; surface
                 // retriable. This is the ONLY outcome that preserves retainedBack.
@@ -329,6 +344,8 @@ class StudyMachine(
             // side of the gate — engineHasUndoableOp — refreshes on the queue
             // fetch inside advance() below.)
             answeredThisSession = true
+            // A leech note replaces the last one (or clears it) with every graded card.
+            leech = answered?.leech
             when (result) {
                 // applied / duplicate: the review counted.
                 "applied", "duplicate" -> reviewed++
@@ -461,6 +478,8 @@ class StudyMachine(
             // source of truth: drop the stale buffer and re-fetch from the top.
             buffer.clear()
             retainedBack = null
+            // Undo restores the card (and any leech tag or suspension the answer brought).
+            leech = null
             val response = client.queue()
             buffer.addAll(response.cards)
             counts = response.counts
@@ -481,6 +500,7 @@ class StudyMachine(
         val card = currentCard() ?: return
         guard {
             client.buryCard(card.cardId)
+            leech = null
             advanceAfterAction()
         }
     }
@@ -495,6 +515,7 @@ class StudyMachine(
         val card = currentCard() ?: return
         guard {
             client.suspendCard(card.cardId)
+            leech = null
             advanceAfterAction()
         }
     }
@@ -564,7 +585,7 @@ class StudyMachine(
             // subsequent toggle updates currentMarked in place without a re-query.
             currentMarked = next.marked
             frontShownAtMs = nowMs()
-            StudyState.ShowingFront(next, counts, undoAvailable(), currentMarked, next.typeAnswerExpected)
+            StudyState.ShowingFront(next, counts, undoAvailable(), currentMarked, next.typeAnswerExpected, leech)
         }
     }
 
