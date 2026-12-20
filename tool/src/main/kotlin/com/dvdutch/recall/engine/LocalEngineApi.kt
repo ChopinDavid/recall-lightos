@@ -18,6 +18,7 @@ import com.dvdutch.recall.api.RenderNode
 import com.dvdutch.recall.api.RowNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
+import com.dvdutch.recall.api.StudyQueue
 import com.dvdutch.recall.api.StudyStartResponse
 import com.dvdutch.recall.api.SyncInfo
 import com.dvdutch.recall.api.UndoResult
@@ -200,6 +201,7 @@ class LocalEngineApi(
                 expectedAnswer(backend, card.noteId, it.field, it.cloze, card.templateIdx)
             },
             typeAnswerIgnoreAccents = typeAnswer?.ignoreAccents ?: false,
+            queue = studyQueueOf(entry.queue),
         )
     }
 
@@ -344,6 +346,7 @@ class LocalEngineApi(
             backAudio = emptyList(),
             // The note was already fetched above for notetype detection; reuse its tags.
             marked = note.tagsList.any { it == MARK_TAG },
+            queue = studyQueueOf(entry.queue),
         )
     }
 
@@ -690,3 +693,14 @@ class LocalEngineApi(
 
 /** Anki's default "maximum answer seconds" deck option. */
 private const val DEFAULT_MAX_ANSWER_SECS = 60
+
+/**
+ * The [StudyQueue] rslib drew a queued card from. rslib keeps relearning cards in its
+ * learning queue, so they count, and are underlined, as learning, as in AnkiDroid.
+ */
+internal fun studyQueueOf(queue: QueuedCards.Queue): StudyQueue? = when (queue) {
+    QueuedCards.Queue.NEW -> StudyQueue.NEW
+    QueuedCards.Queue.LEARNING -> StudyQueue.LEARNING
+    QueuedCards.Queue.REVIEW -> StudyQueue.REVIEW
+    else -> null
+}
