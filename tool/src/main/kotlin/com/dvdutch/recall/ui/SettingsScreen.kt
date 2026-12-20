@@ -16,6 +16,7 @@ import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightIcons
+import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
@@ -124,10 +125,14 @@ private fun SettingsMain(
             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
         )
 
-        Column(
+        // The rows scroll under the fixed top bar: with the http warning, a status line and
+        // the help and Developer rows they run past the bottom of the LP3's screen. The
+        // scroll bar's gutter is the trailing inset, as on Home's deck list.
+        LightScrollView(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 1f.gridUnitsAsDp()),
+                .padding(start = 1f.gridUnitsAsDp()),
         ) {
             SettingRow(
                 label = "Sync endpoint",
