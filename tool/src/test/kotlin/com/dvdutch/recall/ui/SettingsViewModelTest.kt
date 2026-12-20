@@ -59,6 +59,24 @@ class SettingsViewModelTest {
         }
     }
 
+    // While the login is in flight the Login row reads "testing…" (state.testing); the status
+    // line under the fields stays empty instead of repeating it, then shows the outcome.
+    @Test
+    fun `testLogin in flight says testing once, on the Login row only`() {
+        val controller = FakeSyncController(configuredResult = true).apply { blockNextLogin() }
+        vm(controller) { vm, _, _ ->
+            vm.testLogin()
+
+            waitFor(message = { "login started" }) { controller.loginCalls == 1 }
+            assertEquals(true, vm.uiState.value.testing)
+            assertEquals(null, vm.uiState.value.statusLine, "the status line must not repeat \"testing…\"")
+
+            controller.releaseLogin()
+            waitFor(message = { "ok line" }) { vm.uiState.value.statusLine == SettingsMessages.loginOkLine() }
+            assertEquals(false, vm.uiState.value.testing)
+        }
+    }
+
     // A login failure maps through SettingsMessages.loginFailedLine with the reason.
     @Test
     fun `testLogin failure shows the mapped failure line`() {
