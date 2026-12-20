@@ -1,5 +1,6 @@
 package com.dvdutch.recall.audio
 
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
@@ -147,12 +148,13 @@ class CardAudioPlayer(
 }
 
 /**
- * Production [MediaPlayback]: a thin passthrough over [android.media.MediaPlayer]. Not unit-tested
- * (the Android runtime is required); emulator-verified in Task 3. Keep it obvious — the queue
- * logic and its races live in [CardAudioPlayer] and are covered by the fake.
+ * Production [MediaPlayback]: a thin passthrough over [android.media.MediaPlayer], playing as
+ * [CardAudioAttributes] describes. Not unit-tested (the Android runtime is required);
+ * emulator-verified in Task 3. Keep it obvious — the queue logic and its races live in
+ * [CardAudioPlayer] and are covered by the fake.
  */
 class RealMediaPlayback : MediaPlayback {
-    private val player = MediaPlayer()
+    private val player = MediaPlayer().apply { setAudioAttributes(CardAudioAttributes.build()) }
 
     override fun setDataSource(path: String) = player.setDataSource(path)
     override fun prepare() = player.prepare()
@@ -162,6 +164,30 @@ class RealMediaPlayback : MediaPlayback {
     }
     override fun stop() = player.stop()
     override fun release() = player.release()
+}
+
+/**
+ * What card audio tells Android it is, which decides the volume it plays at.
+ *
+ * A bare [MediaPlayer] plays as media, at the media volume. On the Light Phone III the volume
+ * buttons step LightOS's own ladder (silent, vibrate only, then the ringer levels; the SDK's
+ * emulator models it in `LightAudioManager`), and a card's clip is over before a press could
+ * catch it playing. So turning the phone down, or silencing it, left card audio at full media
+ * volume.
+ *
+ * As a notification event it plays at the notification volume, which follows the ringer on a
+ * phone, and is muted with it when the phone is set to silent or vibrate only (or Do Not
+ * Disturb). Outside a call Android routes it as it routes media, so headphones still get it.
+ * The [MediaPlayer] has no Context to read the ringer itself: the Light SDK keeps tools away
+ * from the system's AudioManager, so the audio's usage is the way to follow it.
+ */
+object CardAudioAttributes {
+    fun build(): AudioAttributes = AudioAttributes.Builder()
+        // The notification volume, muted on silent and vibrate (see above).
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+        // Card audio is mostly speech: words and sentences read aloud.
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
 }
 
 /**
