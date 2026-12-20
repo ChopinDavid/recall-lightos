@@ -81,6 +81,12 @@ open class SyncController(
      * [MediaSyncTracker.watch] so the app can follow it.
      */
     private val onMediaSyncStarted: () -> Unit = {},
+    /**
+     * Whether the server at an endpoint answers at all ([serverAnswers]), asked before every
+     * [sync] and [login] so an unreachable server costs a couple of seconds off the engine
+     * lane instead of rslib's 30 s stall timeout on it. Tests pass a fixed answer.
+     */
+    private val reachable: suspend (String) -> Boolean = { serverAnswers(it) },
 ) {
 
     private companion object {
@@ -132,8 +138,13 @@ open class SyncController(
     /**
      * Logs in and caches the auth, returning it. Convenience for callers/tests; the
      * normal path is [sync], which logs in lazily. Confines to [EngineHolder.lane].
+     * Throws [SyncServerUnreachableException] at once when nothing answers at the endpoint
+     * ([reachable]), rather than waiting out rslib's timeout.
      */
-    open suspend fun login(): SyncAuth = withContext(holder.lane) { loginOnLane() }
+    open suspend fun login(): SyncAuth {
+        if (!reachable(config.endpoint)) throw SyncServerUnreachableException(config.endpoint)
+        return withContext(holder.lane) { loginOnLane() }
+    }
 
     /**
      * Normal collection sync (`syncCollection`), non-fatal by contract. Returns
@@ -143,6 +154,8 @@ open class SyncController(
      *   - not configured           → `SyncInfo(false, "sync not configured")`;
      *   - already needs attention  → `SyncInfo(false, "needs attention: full sync required")`
      *     (short-circuit, no server round-trip);
+     *   - nothing answers at the endpoint ([reachable]) → `SyncInfo(false, "sync failed — …")`
+     *     with the same [SyncFailure] explanation, without touching the engine;
      *   - any exception            → drop cached auth, `SyncInfo(false, "sync failed — …")`
      *                                  with a [SyncFailure.syncDetail] explanation;
      *   - FULL_* required          → latch [needsAttention], return the needs-attention detail;
@@ -154,6 +167,13 @@ open class SyncController(
         if (!configured) return SyncInfo(synced = false, detail = "sync not configured")
         if (_needsAttention.value) {
             return SyncInfo(synced = false, detail = "needs attention: full sync required")
+        }
+        // Studying never needs the server, so don't wait on one that isn't there. rslib would
+        // wait out its 30 s stall timeout with the engine lane and the collection held, and
+        // study start, finish, app pause and the hourly job all sync: away from the server's
+        // network, opening a deck sat on "…" behind them. Ask first, off the lane.
+        if (!reachable(config.endpoint)) {
+            return SyncInfo(synced = false, detail = SyncFailure.unreachable(config.endpoint, networks).syncDetail)
         }
         return withContext(holder.lane) {
             val out = try {
