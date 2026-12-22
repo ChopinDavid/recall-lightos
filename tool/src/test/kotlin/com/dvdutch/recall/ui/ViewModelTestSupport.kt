@@ -93,8 +93,15 @@ internal open class FakeSyncController(
 
     override val configured: Boolean get() = configuredResult
 
+    // Optional SUSPENDING gate, like the sync gate above, so a test can hold a login in flight
+    // and assert what Settings shows meanwhile.
+    private val loginGate = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.CompletableDeferred<Unit>?>(null)
+    fun blockNextLogin() { loginGate.set(kotlinx.coroutines.CompletableDeferred()) }
+    fun releaseLogin() { loginGate.getAndSet(null)?.complete(Unit) }
+
     override suspend fun login(): anki.sync.SyncAuth {
         loginCalls++
+        loginGate.get()?.await()
         loginError?.let { throw it }
         return anki.sync.SyncAuth.getDefaultInstance()
     }
