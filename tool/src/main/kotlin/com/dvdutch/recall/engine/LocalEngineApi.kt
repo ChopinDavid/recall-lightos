@@ -21,6 +21,7 @@ import com.dvdutch.recall.api.TextRun
 import com.dvdutch.recall.api.StudyQueue
 import com.dvdutch.recall.api.StudyStartResponse
 import com.dvdutch.recall.api.SyncInfo
+import com.dvdutch.recall.api.TodayStats
 import com.dvdutch.recall.api.UndoResult
 import com.dvdutch.recall.api.UnsupportedNode
 import com.dvdutch.recall.compiler.InlineFlow
@@ -688,6 +689,28 @@ class LocalEngineApi(
             }
         }
         return info
+    }
+
+    /**
+     * Today's studying in the current deck (the one [studyStart] selected) and its subdecks,
+     * read from rslib's own statistics (`graphs`) rather than counted here: the numbers Anki's
+     * statistics screen shows under "Today" and in today's row of its True Retention table,
+     * day rollover included. `days = 1` loads just the last two days of the review log, all
+     * today's figures need, so it stays quick however long the collection's history is.
+     */
+    override suspend fun todayStats(): TodayStats = withContext(holder.lane) {
+        val graphs = holder.backend().graphs("deck:current", 1)
+        val today = graphs.today
+        val retention = graphs.trueRetention.today
+        TodayStats(
+            answers = today.answerCount,
+            answerMillis = today.answerMillis.toLong(),
+            correct = today.correctCount,
+            youngPassed = retention.youngPassed,
+            youngFailed = retention.youngFailed,
+            maturePassed = retention.maturePassed,
+            matureFailed = retention.matureFailed,
+        )
     }
 }
 

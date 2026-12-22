@@ -11,6 +11,7 @@ import com.dvdutch.recall.api.StudyStartResponse
 import com.dvdutch.recall.api.SyncInfo
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
+import com.dvdutch.recall.api.TodayStats
 import com.dvdutch.recall.api.UndoResult
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -98,6 +99,16 @@ private class FakeBridge : EngineApi {
 
     val compareArgs = mutableListOf<Triple<String, String, Boolean>>()
     val compareScript = ArrayDeque<Outcome<String>>()
+
+    var todayStats: TodayStats? = null
+    var todayError: Exception? = null
+    var todayCalls = 0
+
+    override suspend fun todayStats(): TodayStats? {
+        todayCalls++
+        todayError?.let { throw it }
+        return todayStats
+    }
 
     override suspend fun compareTypedAnswer(
         expected: String,
@@ -240,6 +251,49 @@ class StudyMachineTest {
         val state = m.state.value
         assertTrue(state is StudyState.Finished, "was $state")
         assertEquals(1, state.reviewed) // one applied answer counted
+    }
+
+    // Running out of cards puts the deck's statistics for today on the done screen.
+    @Test
+    fun exhaustionAddsTodaysStats() = runBlocking {
+        val bridge = FakeBridge()
+        val stats = TodayStats(
+            answers = 12, answerMillis = 180_000, correct = 10,
+            youngPassed = 4, youngFailed = 1, maturePassed = 3, matureFailed = 0,
+        )
+        bridge.todayStats = stats
+        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 1), sync)))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(card(1, "s1")), counts(new = 1))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts())))
+        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
+        val m = machine(bridge, uuid = uuids("u1"))
+        m.start()
+        assertEquals(0, bridge.todayCalls, "no statistics while cards are showing")
+        m.reveal()
+
+        m.grade("good")
+
+        val state = m.state.value
+        assertTrue(state is StudyState.Finished, "was $state")
+        assertEquals(1, state.reviewed)
+        assertEquals(stats, state.today)
+    }
+
+    // Statistics are a nicety: an engine that can't give them still finishes the session.
+    @Test
+    fun exhaustionFinishesEvenWhenStatsFail() = runBlocking {
+        val bridge = FakeBridge()
+        bridge.todayError = IllegalStateException("no stats")
+        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(), sync)))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts())))
+        val m = machine(bridge)
+
+        m.start()
+
+        val state = m.state.value
+        assertTrue(state is StudyState.Finished, "was $state")
+        assertNull(state.today)
+        assertEquals(1, bridge.todayCalls)
     }
 
     // SERVE-UNTIL-DONE: grading through the ENTIRE initial batch when the engine
