@@ -12,6 +12,7 @@ import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.Counts
 import com.dvdutch.recall.api.Deck
 import com.dvdutch.recall.api.DetailsNode
+import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.OcclusionNode
 import com.dvdutch.recall.api.QueueResponse
 import com.dvdutch.recall.api.RenderNode
@@ -86,6 +87,9 @@ class LocalEngineApi(
 
         /** The Image field's position in the stock Image Occlusion notetype. */
         const val STOCK_IMAGE_FIELD = 1
+
+        /** Anki's queue number for a suspended card (rslib's `CardQueue::Suspended`). */
+        const val SUSPENDED_QUEUE = -1
 
         /** The field tag that marks an Image Occlusion notetype's Image field. */
         val IMAGE_OCCLUSION_FIELD_IMAGE_VALUE = anki.notetypes.ImageOcclusionField.IMAGE_OCCLUSION_FIELD_IMAGE_VALUE
@@ -450,7 +454,8 @@ class LocalEngineApi(
      *   - card not found        → `gone` ([BackendNotFoundException]);
      *   - state mismatch        → `stale` ([BackendInvalidInputException] — rslib's
      *     "card was modified" error);
-     *   - otherwise             → `applied`.
+     *   - otherwise             → `applied`, with [AnswerResult.leech] set when the answer
+     *     made the card a leech (see [applyOne]).
      * An unexpected engine failure halts the batch: this item gets `"error"` and
      * items after it get no result entry (the caller retries them).
      */
@@ -459,13 +464,13 @@ class LocalEngineApi(
             val backend = holder.backend()
             val results = mutableListOf<AnswerResult>()
             for (ans in answers) {
-                val status = try {
+                val result = try {
                     applyOne(backend, ans)
                 } catch (t: Throwable) {
                     results.add(AnswerResult(ans.uuid, "error"))
                     break
                 }
-                results.add(AnswerResult(ans.uuid, status))
+                results.add(result)
             }
             results
         }
@@ -558,14 +563,25 @@ class LocalEngineApi(
         holder.backend().compareAnswer(expected, provided, !ignoreAccents)
     }
 
-    /** Applies one answer; MUST be called on [EngineHolder.lane]. */
-    private fun applyOne(backend: Backend, ans: AnswerIn): String {
+    /**
+     * Applies one answer; MUST be called on [EngineHolder.lane].
+     *
+     * Leeches need nothing of ours: the states rslib issued already carry the deck options'
+     * leech threshold, and answering with a leeching state makes rslib tag the note "leech"
+     * and, when the deck's leech action is "Suspend Card", suspend the card, exactly as on
+     * desktop and AnkiDroid. Like AnkiDroid, we only ask rslib whether an Again answer
+     * leeches ([Backend.stateIsLeech]) so the study screen can say so, and read the card back
+     * afterwards to tell a suspended leech from a tagged one. Neither question can hold up
+     * or fail the answer itself.
+     */
+    private fun applyOne(backend: Backend, ans: AnswerIn): AnswerResult {
         val states = try {
             SchedulingStates.parseFrom(Base64.getDecoder().decode(ans.states))
         } catch (_: IllegalArgumentException) {
-            return "stale" // undecodable base64
+            return AnswerResult(ans.uuid, "stale") // undecodable base64
         } catch (_: InvalidProtocolBufferException) {
-            return "stale" // decodable base64 but not a valid SchedulingStates proto
+            // decodable base64 but not a valid SchedulingStates proto
+            return AnswerResult(ans.uuid, "stale")
         }
         val rating = ratingOf(ans.rating)
         val newState = when (ans.rating) {
@@ -573,7 +589,7 @@ class LocalEngineApi(
             "hard" -> states.hard
             "good" -> states.good
             "easy" -> states.easy
-            else -> return "stale"
+            else -> return AnswerResult(ans.uuid, "stale")
         }
         val proto = CardAnswer.newBuilder()
             .setCardId(ans.cardId)
@@ -583,17 +599,27 @@ class LocalEngineApi(
             .setAnsweredAtMillis(ans.answeredAt)
             .setMillisecondsTaken(minOf(ans.msTaken, maxAnswerMs(backend, ans.cardId)).toInt())
             .build()
-        return try {
+        val leeches = ans.rating == "again" &&
+            runCatching { backend.stateIsLeech(newState) }.getOrDefault(false)
+        try {
             backend.answerCard(proto)
-            "applied"
         } catch (_: BackendNotFoundException) {
-            "gone"
+            return AnswerResult(ans.uuid, "gone")
         } catch (_: BackendInvalidInputException) {
             // rslib rejected the answer because the card changed since these states
             // were issued (stale states).
-            "stale"
+            return AnswerResult(ans.uuid, "stale")
         }
+        val leech = if (leeches) runCatching { leechOutcome(backend, ans.cardId) }.getOrNull() else null
+        return AnswerResult(ans.uuid, "applied", leech)
     }
+
+    /**
+     * What rslib did to [cardId] after an answer that leeched it: suspended it (the deck's
+     * leech action is "Suspend Card") or only tagged its note. MUST be called on [EngineHolder.lane].
+     */
+    private fun leechOutcome(backend: Backend, cardId: Long): Leech =
+        if (backend.getCard(cardId).queue == SUSPENDED_QUEUE) Leech.SUSPENDED else Leech.TAGGED
 
     /**
      * The longest answer time the review log records for [cardId]: its deck options'

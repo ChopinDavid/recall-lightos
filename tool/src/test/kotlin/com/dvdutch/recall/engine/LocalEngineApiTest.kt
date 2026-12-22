@@ -2,6 +2,9 @@ package com.dvdutch.recall.engine
 
 import anki.notes.Note
 import com.dvdutch.recall.api.AnswerIn
+import com.dvdutch.recall.api.AnswerResult
+import com.dvdutch.recall.api.CardPayload
+import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.OcclusionNode
 import com.dvdutch.recall.api.OcclusionShapeState
 import com.dvdutch.recall.api.ShapeState
@@ -9,7 +12,12 @@ import com.dvdutch.recall.api.StudyQueue
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
 import com.dvdutch.recall.api.UnsupportedNode
+import com.google.protobuf.ByteString
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.withContext
 import net.ankiweb.rsdroid.Backend
 import net.ankiweb.rsdroid.testing.RustBackendLoader
@@ -493,6 +501,89 @@ class LocalEngineApiTest {
         }.single()
         // The default deck options cap answers at 60 s, as Anki does.
         assertEquals(60f, logged.takenSecs)
+    }
+
+    /**
+     * Sets [deckId]'s deck options so a card becomes a leech on its [threshold]th lapse, with
+     * the Suspend Card leech action when [suspend] (else Tag Only). Written through the legacy
+     * deck-config JSON, the shape a preset synced from desktop arrives in.
+     */
+    private fun setLeechOptions(deckId: Long, threshold: Int, suspend: Boolean) = onEngine { backend ->
+        val configId = backend.getDeck(deckId).normal.configId
+        val conf = Json.parseToJsonElement(backend.getDeckConfigLegacy(configId).toStringUtf8()).jsonObject
+        val lapse = JsonObject(
+            conf.getValue("lapse").jsonObject + mapOf(
+                "leechFails" to JsonPrimitive(threshold),
+                // Anki's legacy leech actions: 0 = Suspend Card, 1 = Tag Only.
+                "leechAction" to JsonPrimitive(if (suspend) 0 else 1),
+            ),
+        )
+        backend.addOrUpdateDeckConfigLegacy(ByteString.copyFromUtf8(JsonObject(conf + ("lapse" to lapse)).toString()))
+    }
+
+    /** Makes [deckId]'s one new card a review card due today; returns it as the queue serves it. */
+    private fun dueReviewCard(deckId: Long): CardPayload {
+        selectDeck(deckId)
+        val cardId = runBlocking { api.queue(20) }.cards.single().cardId
+        // Due today, not just graduated: rslib only takes an answer for the card at the top of
+        // its queue, and one graduated with Easy isn't due for days.
+        onEngine {
+            it.setDueDate(listOf(cardId), "0", anki.config.OptionalStringConfigKey.getDefaultInstance())
+        }
+        return runBlocking { api.queue(20) }.cards.single()
+    }
+
+    /** Answers [card] Again with the states the queue issued for it, as the study screen does. */
+    private fun lapse(card: CardPayload): AnswerResult {
+        val again = AnswerIn("leech-uuid-again", card.cardId, "again", card.states, 1500, 1_700_000_000_000)
+        return runBlocking { api.answer(listOf(again)) }.single()
+    }
+
+    @Test
+    fun `a lapse reaching the deck's leech threshold tags the note and Tag Only keeps the card`() {
+        val deckId = seedNote("LeechTag", "q", "a")
+        setLeechOptions(deckId, threshold = 1, suspend = false)
+        val due = dueReviewCard(deckId)
+
+        val result = lapse(due)
+
+        assertEquals("applied", result.status)
+        assertEquals(Leech.TAGGED, result.leech)
+        val card = onEngine { it.getCard(due.cardId) }
+        val tags = onEngine { it.getNote(card.noteId).tagsList }
+        assertTrue("leech" in tags, "the note must be tagged leech, got $tags")
+        assertTrue(card.queue != -1, "Tag Only must leave the card unsuspended")
+    }
+
+    @Test
+    fun `a lapse reaching the deck's leech threshold suspends the card when the deck says Suspend Card`() {
+        val deckId = seedNote("LeechSuspend", "q", "a")
+        setLeechOptions(deckId, threshold = 1, suspend = true)
+        val due = dueReviewCard(deckId)
+
+        val result = lapse(due)
+
+        assertEquals("applied", result.status)
+        assertEquals(Leech.SUSPENDED, result.leech)
+        val card = onEngine { it.getCard(due.cardId) }
+        val tags = onEngine { it.getNote(card.noteId).tagsList }
+        assertTrue("leech" in tags, "the note must be tagged leech, got $tags")
+        assertEquals(-1, card.queue, "Suspend Card must suspend the leech")
+    }
+
+    @Test
+    fun `a lapse short of the deck's leech threshold is no leech`() {
+        val deckId = seedNote("LeechNot", "q", "a")
+        setLeechOptions(deckId, threshold = 8, suspend = true)
+        val due = dueReviewCard(deckId)
+
+        val result = lapse(due)
+
+        assertEquals("applied", result.status)
+        assertNull(result.leech)
+        val card = onEngine { it.getCard(due.cardId) }
+        assertTrue("leech" !in onEngine { it.getNote(card.noteId).tagsList })
+        assertTrue(card.queue != -1, "a card short of the threshold must stay in the queue")
     }
 
     @Test

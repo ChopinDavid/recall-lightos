@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import com.dvdutch.recall.api.BridgeError
 import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.Counts
+import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.DetailsNode
 import com.dvdutch.recall.api.RenderNode
 import com.dvdutch.recall.api.StudyQueue
@@ -154,6 +155,10 @@ class StudyScreen(
                     return@Column
                 }
 
+                // After a grade that made its card a leech, say what became of it (AnkiDroid's
+                // leech message) on the next card, until it is graded in turn.
+                state.leech()?.let { LeechNotice(it) }
+
                 when (val s = state) {
                     is StudyState.Loading -> CenteredMessage("…")
 
@@ -262,6 +267,13 @@ private fun StudyState.undoAvailable(): Boolean = when (this) {
     is StudyState.ShowingFront -> undoAvailable
     is StudyState.ShowingBack -> undoAvailable
     else -> false
+}
+
+/** What the previous grade did to its card if it made it a leech, else null. */
+private fun StudyState.leech(): Leech? = when (this) {
+    is StudyState.ShowingFront -> leech
+    is StudyState.ShowingBack -> leech
+    else -> null
 }
 
 /** Whether a live card is currently showing (front or back) — gates the MORE control. */
@@ -387,6 +399,28 @@ private fun ActionRow(label: String, onClick: () -> Unit, lighten: Boolean = fal
             lighten = lighten,
         )
     }
+}
+
+/**
+ * The line under the counts after a grade made its card a leech, in the counts header's
+ * small print: what rslib did under the deck's leech action. Pure and unit-tested.
+ */
+fun leechNotice(leech: Leech): String = when (leech) {
+    Leech.TAGGED -> "last card was a leech"
+    Leech.SUSPENDED -> "last card was a leech and has been suspended"
+}
+
+/** [leechNotice] under the counts header, set like the header itself. */
+@Composable
+private fun LeechNotice(leech: Leech) {
+    LightText(
+        text = leechNotice(leech),
+        variant = LightTextVariant.Fine,
+        lighten = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 1f.gridUnitsAsDp(), vertical = 0.25f.gridUnitsAsDp()),
+    )
 }
 
 @Composable
