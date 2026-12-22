@@ -81,7 +81,21 @@ data class CardPayload(
     // True when the marker was `[[type:nc:Field]]` — compare case-insensitively. Only
     // meaningful when [typeAnswerExpected] is non-null. Additive, defaults false.
     @SerialName("type_answer_ignore_accents") val typeAnswerIgnoreAccents: Boolean = false,
+    // Which of the three counts this card is drawn from, so the study header can underline
+    // it as AnkiDroid does. Additive with a safe default: null underlines nothing.
+    val queue: StudyQueue? = null,
 )
+
+/**
+ * The study queue a card comes from: which of the [Counts] it is counted in. Relearning
+ * cards (lapsed reviews back in their steps) are in the learning queue, as in Anki.
+ */
+@Serializable
+enum class StudyQueue {
+    @SerialName("new") NEW,
+    @SerialName("learning") LEARNING,
+    @SerialName("review") REVIEW,
+}
 
 @Serializable
 data class AnswerIn(
@@ -94,7 +108,27 @@ data class AnswerIn(
 )
 
 @Serializable
-data class AnswerResult(val uuid: String, val status: String)
+data class AnswerResult(
+    val uuid: String,
+    val status: String,
+    // Set when this answer made the card a leech, saying what rslib did about it under the
+    // deck's options. Additive with a safe default: null for every other answer.
+    val leech: Leech? = null,
+)
+
+/**
+ * What rslib did to a card that just became a leech. The leech threshold and action come from
+ * the card's deck options (set in Anki desktop and synced): rslib always tags the note
+ * "leech", and suspends the card too when the action is "Suspend Card".
+ */
+@Serializable
+enum class Leech {
+    /** Tagged "leech" and left in the queue (the "Tag Only" leech action). */
+    @SerialName("tagged") TAGGED,
+
+    /** Tagged "leech" and suspended (the "Suspend Card" leech action). */
+    @SerialName("suspended") SUSPENDED,
+}
 
 @Serializable
 data class StatusResponse(
@@ -110,3 +144,26 @@ data class SyncInfo(val synced: Boolean, val detail: String)
 
 @Serializable
 data class StudyStartResponse(val counts: Counts, val sync: SyncInfo)
+
+/**
+ * A deck's studying so far today, in rslib's own figures: the ones Anki's statistics screen
+ * shows under "Today" and in today's row of its True Retention table. The day starts at the
+ * collection's rollover hour, as Anki's does.
+ */
+@Serializable
+data class TodayStats(
+    /** Cards answered today, every answer counted (Anki leaves out manual reschedules). */
+    val answers: Int,
+    /** Time spent answering them. */
+    @SerialName("answer_millis") val answerMillis: Long,
+    /** Answers other than Again. */
+    val correct: Int,
+    /**
+     * True retention: answers to cards last seen a day or more before, passed or failed
+     * (Again), split at Anki's 21-day line between young and mature cards.
+     */
+    @SerialName("young_passed") val youngPassed: Int,
+    @SerialName("young_failed") val youngFailed: Int,
+    @SerialName("mature_passed") val maturePassed: Int,
+    @SerialName("mature_failed") val matureFailed: Int,
+)

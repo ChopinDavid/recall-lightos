@@ -2,13 +2,22 @@ package com.dvdutch.recall.engine
 
 import anki.notes.Note
 import com.dvdutch.recall.api.AnswerIn
+import com.dvdutch.recall.api.AnswerResult
+import com.dvdutch.recall.api.CardPayload
+import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.OcclusionNode
 import com.dvdutch.recall.api.OcclusionShapeState
 import com.dvdutch.recall.api.ShapeState
+import com.dvdutch.recall.api.StudyQueue
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
 import com.dvdutch.recall.api.UnsupportedNode
+import com.google.protobuf.ByteString
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.withContext
 import net.ankiweb.rsdroid.Backend
 import net.ankiweb.rsdroid.testing.RustBackendLoader
@@ -445,6 +454,36 @@ class LocalEngineApiTest {
     }
 
     @Test
+    fun `queue says which count each card comes from`() {
+        // New: a fresh note.
+        selectDeck(seedNote("QueueNew", "q", "a"))
+        val fresh = runBlocking { api.queue(20) }.cards.single()
+        assertEquals(StudyQueue.NEW, fresh.queue)
+
+        // Learning: the same card after Again is back in its steps (shown again via learn-ahead).
+        val again = AnswerIn(
+            uuid = "queue-uuid-0001",
+            cardId = fresh.cardId,
+            rating = "again",
+            states = fresh.states,
+            msTaken = 1500,
+            answeredAt = 1_700_000_000_000,
+        )
+        assertEquals("applied", runBlocking { api.answer(listOf(again)) }.single().status)
+        val learning = runBlocking { api.queue(20) }.cards.single { it.cardId == fresh.cardId }
+        assertEquals(StudyQueue.LEARNING, learning.queue)
+
+        // Review: a card scheduled as a review that is due today.
+        selectDeck(seedNote("QueueReview", "q", "a"))
+        val reviewId = runBlocking { api.queue(20) }.cards.single().cardId
+        onEngine {
+            it.setDueDate(listOf(reviewId), "0", anki.config.OptionalStringConfigKey.getDefaultInstance())
+        }
+        val review = runBlocking { api.queue(20) }.cards.single { it.cardId == reviewId }
+        assertEquals(StudyQueue.REVIEW, review.queue)
+    }
+
+    @Test
     fun `answer time is capped at the deck's maximum answer seconds`() {
         selectDeck(seedNote("TimeCap", "q", "a"))
         val card = runBlocking { api.queue(20) }.cards.first()
@@ -462,6 +501,89 @@ class LocalEngineApiTest {
         }.single()
         // The default deck options cap answers at 60 s, as Anki does.
         assertEquals(60f, logged.takenSecs)
+    }
+
+    /**
+     * Sets [deckId]'s deck options so a card becomes a leech on its [threshold]th lapse, with
+     * the Suspend Card leech action when [suspend] (else Tag Only). Written through the legacy
+     * deck-config JSON, the shape a preset synced from desktop arrives in.
+     */
+    private fun setLeechOptions(deckId: Long, threshold: Int, suspend: Boolean) = onEngine { backend ->
+        val configId = backend.getDeck(deckId).normal.configId
+        val conf = Json.parseToJsonElement(backend.getDeckConfigLegacy(configId).toStringUtf8()).jsonObject
+        val lapse = JsonObject(
+            conf.getValue("lapse").jsonObject + mapOf(
+                "leechFails" to JsonPrimitive(threshold),
+                // Anki's legacy leech actions: 0 = Suspend Card, 1 = Tag Only.
+                "leechAction" to JsonPrimitive(if (suspend) 0 else 1),
+            ),
+        )
+        backend.addOrUpdateDeckConfigLegacy(ByteString.copyFromUtf8(JsonObject(conf + ("lapse" to lapse)).toString()))
+    }
+
+    /** Makes [deckId]'s one new card a review card due today; returns it as the queue serves it. */
+    private fun dueReviewCard(deckId: Long): CardPayload {
+        selectDeck(deckId)
+        val cardId = runBlocking { api.queue(20) }.cards.single().cardId
+        // Due today, not just graduated: rslib only takes an answer for the card at the top of
+        // its queue, and one graduated with Easy isn't due for days.
+        onEngine {
+            it.setDueDate(listOf(cardId), "0", anki.config.OptionalStringConfigKey.getDefaultInstance())
+        }
+        return runBlocking { api.queue(20) }.cards.single()
+    }
+
+    /** Answers [card] Again with the states the queue issued for it, as the study screen does. */
+    private fun lapse(card: CardPayload): AnswerResult {
+        val again = AnswerIn("leech-uuid-again", card.cardId, "again", card.states, 1500, 1_700_000_000_000)
+        return runBlocking { api.answer(listOf(again)) }.single()
+    }
+
+    @Test
+    fun `a lapse reaching the deck's leech threshold tags the note and Tag Only keeps the card`() {
+        val deckId = seedNote("LeechTag", "q", "a")
+        setLeechOptions(deckId, threshold = 1, suspend = false)
+        val due = dueReviewCard(deckId)
+
+        val result = lapse(due)
+
+        assertEquals("applied", result.status)
+        assertEquals(Leech.TAGGED, result.leech)
+        val card = onEngine { it.getCard(due.cardId) }
+        val tags = onEngine { it.getNote(card.noteId).tagsList }
+        assertTrue("leech" in tags, "the note must be tagged leech, got $tags")
+        assertTrue(card.queue != -1, "Tag Only must leave the card unsuspended")
+    }
+
+    @Test
+    fun `a lapse reaching the deck's leech threshold suspends the card when the deck says Suspend Card`() {
+        val deckId = seedNote("LeechSuspend", "q", "a")
+        setLeechOptions(deckId, threshold = 1, suspend = true)
+        val due = dueReviewCard(deckId)
+
+        val result = lapse(due)
+
+        assertEquals("applied", result.status)
+        assertEquals(Leech.SUSPENDED, result.leech)
+        val card = onEngine { it.getCard(due.cardId) }
+        val tags = onEngine { it.getNote(card.noteId).tagsList }
+        assertTrue("leech" in tags, "the note must be tagged leech, got $tags")
+        assertEquals(-1, card.queue, "Suspend Card must suspend the leech")
+    }
+
+    @Test
+    fun `a lapse short of the deck's leech threshold is no leech`() {
+        val deckId = seedNote("LeechNot", "q", "a")
+        setLeechOptions(deckId, threshold = 8, suspend = true)
+        val due = dueReviewCard(deckId)
+
+        val result = lapse(due)
+
+        assertEquals("applied", result.status)
+        assertNull(result.leech)
+        val card = onEngine { it.getCard(due.cardId) }
+        assertTrue("leech" !in onEngine { it.getNote(card.noteId).tagsList })
+        assertTrue(card.queue != -1, "a card short of the threshold must stay in the queue")
     }
 
     @Test
@@ -598,6 +720,48 @@ class LocalEngineApiTest {
         )
         val results = runBlocking { api.answer(listOf(ans)) }
         assertEquals("stale", results.single().status)
+    }
+
+    @Test
+    fun `todayStats reports today's answers in the current deck from rslib's statistics`() {
+        val deckId = seedNote("Today", "q1", "a1")
+        seedNote("Today", "q2", "a2")
+        selectDeck(deckId)
+        val cards = runBlocking { api.queue(20) }.cards
+        assertEquals(2, cards.size)
+        // Answered now, so the review log puts both answers in today.
+        val now = System.currentTimeMillis()
+        // A new card failed: counted, but not retention (it wasn't seen a day before).
+        val failed = AnswerIn("today-uuid-1", cards[0].cardId, "again", cards[0].states, 4_000, now)
+        assertEquals("applied", runBlocking { api.answer(listOf(failed)) }.single().status)
+        // A card scheduled as a review due today, passed: a young card's retention.
+        onEngine {
+            it.setDueDate(listOf(cards[1].cardId), "0", anki.config.OptionalStringConfigKey.getDefaultInstance())
+        }
+        val review = runBlocking { api.queue(20) }.cards.single { it.cardId == cards[1].cardId }
+        val passed = AnswerIn("today-uuid-2", review.cardId, "good", review.states, 6_000, now + 1)
+        assertEquals("applied", runBlocking { api.answer(listOf(passed)) }.single().status)
+
+        val today = runBlocking { api.todayStats() }
+
+        assertEquals(2, today.answers)
+        assertEquals(1, today.correct)
+        assertEquals(10_000L, today.answerMillis)
+        assertEquals(1, today.youngPassed)
+        assertEquals(0, today.youngFailed + today.maturePassed + today.matureFailed)
+    }
+
+    @Test
+    fun `todayStats leaves out other decks`() {
+        val studied = seedNote("TodayStudied", "q", "a")
+        selectDeck(studied)
+        val card = runBlocking { api.queue(20) }.cards.single()
+        val good = AnswerIn("today-uuid-3", card.cardId, "good", card.states, 2_000, System.currentTimeMillis())
+        assertEquals("applied", runBlocking { api.answer(listOf(good)) }.single().status)
+
+        selectDeck(seedNote("TodayUntouched", "q", "a"))
+
+        assertEquals(0, runBlocking { api.todayStats() }.answers)
     }
 
     @Test

@@ -102,11 +102,16 @@ class SettingsViewModel(
         }
     }
 
-    /** Runs a live `syncLogin` and maps the outcome onto [SettingsMessages]. */
+    /**
+     * Runs a live `syncLogin` and maps the outcome onto [SettingsMessages]. While it runs the
+     * Login row itself reads "testing…" ([SettingsUiState.testing]), so the status line under
+     * the fields is cleared rather than saying it a second time; it shows the outcome once
+     * the login returns.
+     */
     fun testLogin() {
         val state = _uiState.value
         if (state.testing) return
-        _uiState.update { it.copy(testing = true, statusLine = "testing…") }
+        _uiState.update { it.copy(testing = true, statusLine = null) }
         scope.launch(ioDispatcher) {
             val controller = engine.controller()
             val line = if (!controller.configured) {

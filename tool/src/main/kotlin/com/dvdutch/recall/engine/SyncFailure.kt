@@ -81,9 +81,18 @@ sealed class SyncFailure {
             networks: () -> List<LocalNetwork> = LocalNetwork::ofDevice,
         ): SyncFailure = when (error) {
             is BackendSyncException.BackendSyncAuthFailedException -> AuthRejected
-            is BackendNetworkException -> classifyNetwork(endpoint, networks)
+            is BackendNetworkException, is SyncServerUnreachableException -> classifyNetwork(endpoint, networks)
             else -> Other(error.message?.takeIf { it.isNotBlank() } ?: error.toString())
         }
+
+        /**
+         * Why nothing answered at [endpoint] when [serverAnswers] found nothing there, without
+         * an rslib error to classify: the same explanation a network failure gets.
+         */
+        fun unreachable(
+            endpoint: String,
+            networks: () -> List<LocalNetwork> = LocalNetwork::ofDevice,
+        ): SyncFailure = classifyNetwork(endpoint, networks)
 
         private fun classifyNetwork(endpoint: String, networks: () -> List<LocalNetwork>): SyncFailure {
             val uri = runCatching { URI(endpoint.trim()) }.getOrNull()

@@ -58,4 +58,11 @@ interface EngineApi {
      * and other combining marks are ignored.
      */
     suspend fun compareTypedAnswer(expected: String, provided: String, ignoreAccents: Boolean = false): String
+
+    /**
+     * Today's studying in the session's deck and its subdecks, from rslib's own statistics,
+     * for the done screen. Null when there is nothing to say; the default keeps engines (and
+     * test fakes) without statistics valid.
+     */
+    suspend fun todayStats(): TodayStats? = null
 }

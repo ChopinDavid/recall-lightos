@@ -6,6 +6,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,11 +30,14 @@ import androidx.compose.ui.text.style.TextAlign
 import com.dvdutch.recall.api.BridgeError
 import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.Counts
+import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.DetailsNode
 import com.dvdutch.recall.api.RenderNode
+import com.dvdutch.recall.api.StudyQueue
 import com.dvdutch.recall.api.RuleNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.SyncInfo
+import com.dvdutch.recall.api.TodayStats
 import com.dvdutch.recall.study.FailCause
 import com.dvdutch.recall.study.StudyState
 import com.thelightphone.sdk.LightScreen
@@ -41,6 +46,7 @@ import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
 import com.thelightphone.sdk.ui.LightIcons
+import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
@@ -133,7 +139,7 @@ class StudyScreen(
                     )
                 }
 
-                CountsHeader(state.currentCounts(), state.marked())
+                CountsHeader(state.currentCounts(), state.marked(), state.currentQueue())
 
                 if (actionsOpen && state.hasCard()) {
                     // The card-actions menu takes over the body while open. Each action
@@ -148,6 +154,10 @@ class StudyScreen(
                     )
                     return@Column
                 }
+
+                // After a grade that made its card a leech, say what became of it (AnkiDroid's
+                // leech message) on the next card, until it is graded in turn.
+                state.leech()?.let { LeechNotice(it) }
 
                 when (val s = state) {
                     is StudyState.Loading -> CenteredMessage("…")
@@ -202,6 +212,7 @@ class StudyScreen(
                         reviewed = s.reviewed,
                         sync = s.sync,
                         counts = s.counts,
+                        today = s.today,
                         onBack = { goBack() },
                     )
 
@@ -258,6 +269,13 @@ private fun StudyState.undoAvailable(): Boolean = when (this) {
     else -> false
 }
 
+/** What the previous grade did to its card if it made it a leech, else null. */
+private fun StudyState.leech(): Leech? = when (this) {
+    is StudyState.ShowingFront -> leech
+    is StudyState.ShowingBack -> leech
+    else -> null
+}
+
 /** Whether a live card is currently showing (front or back) — gates the MORE control. */
 private fun StudyState.hasCard(): Boolean =
     this is StudyState.ShowingFront || this is StudyState.ShowingBack
@@ -279,25 +297,64 @@ private fun StudyState.marked(): Boolean = when (this) {
     else -> false
 }
 
+/** The queue the shown card comes from, whose count the header underlines; null with no card up. */
+private fun StudyState.currentQueue(): StudyQueue? = when (this) {
+    is StudyState.ShowingFront -> card.queue
+    is StudyState.ShowingBack -> card.queue
+    else -> null
+}
+
 
 /**
- * Slim `new · learning · review` header sitting under the top bar. A leading ★ appears
+ * Slim `new · learning · review` header sitting under the top bar. The count the shown card
+ * comes from ([queue]) is underlined, as in AnkiDroid's reviewer, so you can tell a new card
+ * from a review or a relearning one (relearning cards count as learning). A leading ★ appears
  * when the current note is [marked] (AnkiDroid's Mark Note) — a subtle, monochrome cue.
+ *
+ * Each piece is its own [LightText] (it takes no spans), in a [FlowRow] so a header too wide
+ * for the screen wraps between pieces rather than inside one.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CountsHeader(counts: Counts?, marked: Boolean) {
-    val body = counts?.let { "${it.new} new · ${it.learning} learning · ${it.review} review" }
-        ?: " "
-    val text = if (marked) "★ $body" else body
-    LightText(
-        text = text,
-        variant = LightTextVariant.Fine,
-        lighten = true,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 1f.gridUnitsAsDp(), vertical = 0.25f.gridUnitsAsDp()),
-    )
+private fun CountsHeader(counts: Counts?, marked: Boolean, queue: StudyQueue?) {
+    val modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 1f.gridUnitsAsDp(), vertical = 0.25f.gridUnitsAsDp())
+    if (counts == null) {
+        // Nothing counted yet: a blank line keeps the header's height.
+        LightText(text = " ", variant = LightTextVariant.Fine, lighten = true, modifier = modifier)
+        return
+    }
+    FlowRow(modifier = modifier) {
+        countsHeaderSegments(counts, marked, queue).forEach { segment ->
+            LightText(
+                text = segment.text,
+                variant = LightTextVariant.Fine,
+                lighten = true,
+                underline = segment.underlined,
+            )
+        }
+    }
 }
+
+/** One piece of the counts header: its text, and whether it is the shown card's count. */
+data class CountsSegment(val text: String, val underlined: Boolean = false)
+
+/**
+ * The counts header in order: an optional ★, then `N new`, `N learning` and `N review`
+ * between ` · ` separators, with the count of the shown card's [queue] underlined. The
+ * separators carry the spaces, so the underline runs under just the count and its word.
+ * Pure and unit-tested.
+ */
+fun countsHeaderSegments(counts: Counts, marked: Boolean, queue: StudyQueue?): List<CountsSegment> =
+    buildList {
+        if (marked) add(CountsSegment("★ "))
+        add(CountsSegment("${counts.new} new", underlined = queue == StudyQueue.NEW))
+        add(CountsSegment(" · "))
+        add(CountsSegment("${counts.learning} learning", underlined = queue == StudyQueue.LEARNING))
+        add(CountsSegment(" · "))
+        add(CountsSegment("${counts.review} review", underlined = queue == StudyQueue.REVIEW))
+    }
 
 /**
  * The card-actions menu: BURY CARD / SUSPEND CARD / MARK (or UNMARK) NOTE / CANCEL, each a
@@ -342,6 +399,28 @@ private fun ActionRow(label: String, onClick: () -> Unit, lighten: Boolean = fal
             lighten = lighten,
         )
     }
+}
+
+/**
+ * The line under the counts after a grade made its card a leech, in the counts header's
+ * small print: what rslib did under the deck's leech action. Pure and unit-tested.
+ */
+fun leechNotice(leech: Leech): String = when (leech) {
+    Leech.TAGGED -> "last card was a leech"
+    Leech.SUSPENDED -> "last card was a leech and has been suspended"
+}
+
+/** [leechNotice] under the counts header, set like the header itself. */
+@Composable
+private fun LeechNotice(leech: Leech) {
+    LightText(
+        text = leechNotice(leech),
+        variant = LightTextVariant.Fine,
+        lighten = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 1f.gridUnitsAsDp(), vertical = 0.25f.gridUnitsAsDp()),
+    )
 }
 
 @Composable
@@ -587,19 +666,68 @@ object FinishedCopy {
     }
 }
 
+/**
+ * The done screen's lines about today, from the deck's statistics ([TodayStats], rslib's own
+ * figures, as on Anki's statistics screen): how much was studied and for how long, how many
+ * answers were right, and today's true retention for young and mature cards. Nothing when
+ * nothing was studied in the deck today; the retention line only when cards seen a day or
+ * more before came up.
+ *
+ * Kept as a plain object (no Compose) so the copy is unit-tested on the JVM.
+ */
+object TodayCopy {
+    fun lines(today: TodayStats): List<String> {
+        if (today.answers <= 0) return emptyList()
+        val cards = if (today.answers == 1) "1 card" else "${today.answers} cards"
+        val again = today.answers - today.correct
+        val lines = mutableListOf(
+            "this deck today: $cards in ${duration(today.answerMillis)}",
+            "${percent(today.correct, today.answers)}% correct · $again again",
+        )
+        val young = today.youngPassed + today.youngFailed
+        val mature = today.maturePassed + today.matureFailed
+        val retention = buildList {
+            if (young > 0) add("${percent(today.youngPassed, young)}% young")
+            if (mature > 0) add("${percent(today.maturePassed, mature)}% mature")
+        }
+        if (retention.isNotEmpty()) lines += "retention: " + retention.joinToString(" · ")
+        return lines
+    }
+
+    /** Seconds under a minute, else whole minutes, as Anki words its own "studied today". */
+    internal fun duration(millis: Long): String {
+        val secs = (millis + 500) / 1000
+        return if (secs < 60) "${secs}s" else "${(secs + 30) / 60} min"
+    }
+
+    /**
+     * [part] of [whole] as a whole percentage that never rounds a miss away: 199 of 200 is
+     * 99%, not 100%, and 1 of 200 is 1%, not 0%.
+     */
+    internal fun percent(part: Int, whole: Int): Int {
+        val rounded = (part * 100.0 / whole).roundToInt()
+        return when {
+            part in 1 until whole -> rounded.coerceIn(1, 99)
+            else -> rounded
+        }
+    }
+}
+
 @Composable
 private fun androidx.compose.foundation.layout.ColumnScope.FinishedBody(
     reviewed: Int,
     sync: SyncInfo?,
     counts: Counts?,
+    today: TodayStats?,
     onBack: () -> Unit,
 ) {
     val lines = FinishedCopy.lines(reviewed, counts)
-    Column(
+    // Scrolls if today's figures and a long sync explanation together outgrow the screen.
+    LightScrollView(
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
-            .padding(horizontal = 1f.gridUnitsAsDp()),
+            .padding(start = 1f.gridUnitsAsDp()),
     ) {
         LightText(
             text = lines[0],
@@ -613,6 +741,16 @@ private fun androidx.compose.foundation.layout.ColumnScope.FinishedBody(
             lighten = true,
             modifier = Modifier.padding(top = 0.5f.gridUnitsAsDp()),
         )
+
+        // Today in this deck: a small block of its own under the session summary.
+        today?.let(TodayCopy::lines)?.forEachIndexed { i, line ->
+            LightText(
+                text = line,
+                variant = LightTextVariant.Copy,
+                lighten = true,
+                modifier = Modifier.padding(top = if (i == 0) 1f.gridUnitsAsDp() else 0.25f.gridUnitsAsDp()),
+            )
+        }
 
         sync?.let {
             LightText(

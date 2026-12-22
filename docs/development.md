@@ -44,7 +44,7 @@ Things to know when running Recall there:
 - **Sync endpoint.** The debug build pre-fills `http://10.0.2.2:8080/`, which is the host computer's `localhost:8080`.
 - **Text entry.** There's no LightOS keyboard app, so `editText` falls back to the SDK's embedded keyboard, shown on a screen of its own.
 - **LightOS features.** Push notifications and special permissions need Light's LightOS emulator app installed as a system app ([docs/system_app](system_app)). To bind Recall to it, follow the comment above `serverPackage` in `tool/lighttool.toml`: swap in `com.thelightphone.sdk.emulator` locally, build with `-DlightSdk.allowAltServerPackage=true`, and don't commit the swap, since Light's build service only accepts `com.lightos`.
-- **Audio.** If card audio is silent, check the emulator's media volume and your computer's sound output, and cold-boot the emulator if you've switched outputs since it started. `adb logcat | grep AudioTrack` shows `frames delivered` when Recall did play the file.
+- **Audio.** Card audio plays as a system sound (`CardAudioAttributes`), so it follows the ringer volume, not the media volume, and is silent while the phone is set to silent or vibrate only. If card audio is silent, check the ringer, then your computer's sound output, and cold-boot the emulator if you've switched outputs since it started. `adb logcat | grep AudioTrack` shows `frames delivered` when Recall did play the file.
 
 ## End-to-end check and sandbox (macOS)
 
