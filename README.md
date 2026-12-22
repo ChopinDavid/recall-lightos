@@ -54,6 +54,8 @@ Scheduling configuration, including FSRS parameters, desired retention, and opti
 
 **0.1.1**: rebuilt against Light SDK 0.4.2; text entry now goes through `editText`, so Recall picks up LightOS's system keyboard automatically once it ships (and falls back to the embedded keyboard until then). Underlined text in cards now renders.
 
+**0.1.2**: rebuilt against Light SDK 0.4.7. Decks open without waiting for the sync server, and finishing one shows today's studying and retention. The header underlines which kind of card is showing, leeches are pointed out, words stay whole on cards, card audio follows the phone's volume, and the settings page scrolls.
+
 Known limitations: content that requires a browser engine doesn't render (deck `<script>`s, full MathJax typesetting, CSS-layout-art decks); TTS-only audio is unsupported.
 
 ## Layout
