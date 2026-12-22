@@ -11,17 +11,16 @@ import kotlin.test.assertTrue
  * hub prefilled so the emulator workflow stays one-tap. The value is threaded through
  * `BuildConfig.DEV_DEFAULT_ENDPOINT`, set per build type in tool/build.gradle.kts.
  *
- * This suite runs under `testDebugUnitTest`, so it compiles against the DEBUG
- * BuildConfig and asserts the debug default is the dev hub. The empty RELEASE default
- * is enforced by the build script (`buildConfigField("String", "DEV_DEFAULT_ENDPOINT",
- * "\"\"")` in the release build type) and verified end-to-end on the emulator: a
- * release first-run shows an EMPTY endpoint.
+ * `./gradlew check` runs this suite once per build type (`testDebugUnitTest` and
+ * `testReleaseUnitTest`), each time against that build type's own BuildConfig, so it holds
+ * both halves of the gate: the dev hub in debug, and an EMPTY endpoint in release.
  */
 class EndpointDefaultTest {
 
     @Test
-    fun `debug build default is the host-local dev hub`() {
-        assertEquals("http://10.0.2.2:8080/", RecallPreferences.DEFAULT_SYNC_ENDPOINT)
+    fun `debug builds default to the host-local dev hub and release builds to no server`() {
+        val expected = if (BuildConfig.DEBUG) "http://10.0.2.2:8080/" else ""
+        assertEquals(expected, RecallPreferences.DEFAULT_SYNC_ENDPOINT)
     }
 
     @Test
@@ -30,7 +29,7 @@ class EndpointDefaultTest {
     }
 
     @Test
-    fun `the debug default is a valid endpoint`() {
+    fun `the default is a valid endpoint`() {
         assertTrue(TextSanitizer.isValidEndpoint(RecallPreferences.DEFAULT_SYNC_ENDPOINT))
     }
 }
