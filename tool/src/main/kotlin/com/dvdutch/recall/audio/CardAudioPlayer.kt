@@ -175,16 +175,18 @@ class RealMediaPlayback : MediaPlayback {
  * catch it playing. So turning the phone down, or silencing it, left card audio at full media
  * volume.
  *
- * As a notification event it plays at the notification volume, which follows the ringer on a
- * phone, and is muted with it when the phone is set to silent or vibrate only (or Do Not
- * Disturb). Outside a call Android routes it as it routes media, so headphones still get it.
- * The [MediaPlayer] has no Context to read the ringer itself: the Light SDK keeps tools away
- * from the system's AudioManager, so the audio's usage is the way to follow it.
+ * As a system sound it plays on the one stream that both follows the ringer and is routed like
+ * media. On a phone, Android's AudioService copies every ringer volume change to the system
+ * stream and mutes it with the ringer on silent and vibrate only, and headphones still get it.
+ * The obvious alternatives don't do both: since Android 14 the notification volume is separate
+ * from the ringer's, and a ringtone plays out of the speaker even with headphones in. The
+ * [MediaPlayer] has no Context to read the ringer itself: the Light SDK keeps tools away from
+ * the system's AudioManager, so the audio's usage is the way to follow it.
  */
 object CardAudioAttributes {
     fun build(): AudioAttributes = AudioAttributes.Builder()
-        // The notification volume, muted on silent and vibrate (see above).
-        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+        // The system stream: the ringer's volume, muted on silent and vibrate (see above).
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
         // Card audio is mostly speech: words and sentences read aloud.
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
