@@ -3,6 +3,7 @@ package com.dvdutch.recall.engine
 import anki.notes.Note
 import com.dvdutch.recall.api.AnswerIn
 import com.dvdutch.recall.api.AnswerResult
+import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.OcclusionNode
 import com.dvdutch.recall.api.OcclusionShapeState
@@ -489,26 +490,21 @@ class LocalEngineApiTest {
         backend.addOrUpdateDeckConfigLegacy(ByteString.copyFromUtf8(JsonObject(conf + ("lapse" to lapse)).toString()))
     }
 
-    /** Graduates [deckId]'s one new card straight to review with Easy; returns its id. */
-    private fun graduatedCard(deckId: Long): Long {
+    /** Makes [deckId]'s one new card a review card due today; returns it as the queue serves it. */
+    private fun dueReviewCard(deckId: Long): CardPayload {
         selectDeck(deckId)
-        val card = runBlocking { api.queue(20) }.cards.single()
-        val easy = AnswerIn("leech-uuid-easy", card.cardId, "easy", card.states, 1500, 1_700_000_000_000)
-        assertEquals("applied", runBlocking { api.answer(listOf(easy)) }.single().status)
-        return card.cardId
+        val cardId = runBlocking { api.queue(20) }.cards.single().cardId
+        // Due today, not just graduated: rslib only takes an answer for the card at the top of
+        // its queue, and one graduated with Easy isn't due for days.
+        onEngine {
+            it.setDueDate(listOf(cardId), "0", anki.config.OptionalStringConfigKey.getDefaultInstance())
+        }
+        return runBlocking { api.queue(20) }.cards.single()
     }
 
-    /** Answers [cardId] Again from the states rslib gives it now (it needn't be due yet). */
-    private fun lapse(cardId: Long): AnswerResult {
-        val states = onEngine { it.getSchedulingStates(cardId) }
-        val again = AnswerIn(
-            uuid = "leech-uuid-again",
-            cardId = cardId,
-            rating = "again",
-            states = Base64.getEncoder().encodeToString(states.toByteArray()),
-            msTaken = 1500,
-            answeredAt = 1_700_000_000_000,
-        )
+    /** Answers [card] Again with the states the queue issued for it, as the study screen does. */
+    private fun lapse(card: CardPayload): AnswerResult {
+        val again = AnswerIn("leech-uuid-again", card.cardId, "again", card.states, 1500, 1_700_000_000_000)
         return runBlocking { api.answer(listOf(again)) }.single()
     }
 
@@ -516,13 +512,13 @@ class LocalEngineApiTest {
     fun `a lapse reaching the deck's leech threshold tags the note and Tag Only keeps the card`() {
         val deckId = seedNote("LeechTag", "q", "a")
         setLeechOptions(deckId, threshold = 1, suspend = false)
-        val cardId = graduatedCard(deckId)
+        val due = dueReviewCard(deckId)
 
-        val result = lapse(cardId)
+        val result = lapse(due)
 
         assertEquals("applied", result.status)
         assertEquals(Leech.TAGGED, result.leech)
-        val card = onEngine { it.getCard(cardId) }
+        val card = onEngine { it.getCard(due.cardId) }
         val tags = onEngine { it.getNote(card.noteId).tagsList }
         assertTrue("leech" in tags, "the note must be tagged leech, got $tags")
         assertTrue(card.queue != -1, "Tag Only must leave the card unsuspended")
@@ -532,13 +528,13 @@ class LocalEngineApiTest {
     fun `a lapse reaching the deck's leech threshold suspends the card when the deck says Suspend Card`() {
         val deckId = seedNote("LeechSuspend", "q", "a")
         setLeechOptions(deckId, threshold = 1, suspend = true)
-        val cardId = graduatedCard(deckId)
+        val due = dueReviewCard(deckId)
 
-        val result = lapse(cardId)
+        val result = lapse(due)
 
         assertEquals("applied", result.status)
         assertEquals(Leech.SUSPENDED, result.leech)
-        val card = onEngine { it.getCard(cardId) }
+        val card = onEngine { it.getCard(due.cardId) }
         val tags = onEngine { it.getNote(card.noteId).tagsList }
         assertTrue("leech" in tags, "the note must be tagged leech, got $tags")
         assertEquals(-1, card.queue, "Suspend Card must suspend the leech")
@@ -548,13 +544,13 @@ class LocalEngineApiTest {
     fun `a lapse short of the deck's leech threshold is no leech`() {
         val deckId = seedNote("LeechNot", "q", "a")
         setLeechOptions(deckId, threshold = 8, suspend = true)
-        val cardId = graduatedCard(deckId)
+        val due = dueReviewCard(deckId)
 
-        val result = lapse(cardId)
+        val result = lapse(due)
 
         assertEquals("applied", result.status)
         assertNull(result.leech)
-        val card = onEngine { it.getCard(cardId) }
+        val card = onEngine { it.getCard(due.cardId) }
         assertTrue("leech" !in onEngine { it.getNote(card.noteId).tagsList })
         assertTrue(card.queue != -1, "a card short of the threshold must stay in the queue")
     }
