@@ -79,6 +79,42 @@ class FontSizeEndToEndTest {
     }
 
     @Test
+    fun aRowNestedInTheHeaderKeepsItsBlocksSize() {
+        // The deck's verb cards: the я/ты/они forms are a row of their own inside the header
+        // row's centre column, in small (14px) text.
+        val formsCss = """
+            .prettify-field--form { font-size: var(--font-size-small); }
+            .form-container { display: flex; justify-content: space-between; }
+            .column { flex: 1; text-align: center; }
+        """.trimIndent()
+        val forms = """
+            <div class="prettify-field prettify-field--form"><div class="form-container">
+              <span class="column">я говорю</span>
+              <span class="column">ты говоришь</span>
+              <span class="column">они говорят</span>
+            </div></div>
+            <hr class="prettify-divider prettify-divider--answer" />
+        """.trimIndent()
+        val divider = """<hr class="prettify-divider prettify-divider--answer" />"""
+        val nodes = compileHtml(html.replaceFirst(divider, forms), side = "back", css = "$css\n$formsCss")
+        val header = nodes.first { it is RowNode } as RowNode
+        val row = header.cells[1].nodes.first { it is RowNode } as RowNode
+        for (cell in row.cells) assertEquals(0.5f, (cell.nodes.single() as TextNode).scale, 1e-4f)
+        // The word above them stays at full size.
+        assertEquals(1f, (header.cells[1].nodes.first() as TextNode).scale, 1e-4f)
+    }
+
+    @Test
+    fun textAfterANestedBlockKeepsItsOwnBlocksSize() {
+        val nested = """
+            <div class="prettify-flashcard"><div class="prettify-field--back">one<div>two</div>three</div>four</div>
+        """.trimIndent()
+        val nodes = compileHtml(nested, side = "back", css = css).filterIsInstance<TextNode>()
+        assertEquals(listOf("one", "two", "three", "four"), nodes.map { n -> n.runs.joinToString("") { it.s }.trim() })
+        assertEquals(listOf(0.5f, 0.5f, 0.5f, 1f), nodes.map { it.scale })
+    }
+
+    @Test
     fun decksWithoutFontSizeAreUnscaled() {
         // Regression guard: Periodic/Type/Occlusion decks mostly lack font-size CSS, so
         // every node must stay scale 1 (no shrink/blow-up).

@@ -569,6 +569,7 @@ private fun walk(
     if (tag in HEADING_SCALE || tag == "th") childStyles = childStyles + "b"
     val isBlock = tag in BLOCK
     val isList = tag == "ul" || tag == "ol"
+    val outerScale = ctx.scale
     if (isBlock) {
         // A block opening right after an <li>'s marker (`<li><div>text</div></li>`) keeps
         // the marker pending, so it heads the block's first line instead of its own — except
@@ -606,7 +607,8 @@ private fun walk(
         ctx.align = inheritedAlign
         ctx.marginTop = 0f
         ctx.marginBottom = 0f
-        ctx.scale = 1f
+        // Text after this block belongs to the block around it, so it takes that one's size.
+        ctx.scale = outerScale
     }
     el.tail?.let { ctx.addRun(tailWs(it), styles) }
 }
@@ -752,7 +754,8 @@ private fun summaryLines(nodes: List<RenderNode>): List<List<TextRun>> = nodes.f
  *
  * Cell roles by position: first START/wrap, last END/wrap, middle(s) CENTER/
  * weight 1. Each cell compiles in its own sub-context (so a divider `hr` becomes
- * a [RuleNode] spanning that cell), inheriting [rowAlign] as its text-align base.
+ * a [RuleNode] spanning that cell), inheriting [rowAlign] as its text-align base and
+ * its text size from its own classes, else the row's and those around it.
  */
 private fun tryCompileFlexRow(
     el: Element,
@@ -791,6 +794,9 @@ private fun tryCompileFlexRow(
         val weight = if (allExplicit) childFlex[i] else if (i == 0 || i == last) null else 1f
         val cellCtx = Ctx(ctx.side, ctx.hierarchicalTags)
         cellCtx.align = align
+        // A cell is a block of its own whatever its tag, as a browser makes any flex item one:
+        // text set straight in a <span> cell takes the cell's size, or the one around the row.
+        cellCtx.scale = sheets.fontSize.scaleForClasses(classes + rowChainClasses, sheets.cardBasePx)
         walk(child, cellCtx, emptySet(), sheets, align, rowChainClasses)
         cellCtx.flushText()
         RowCell(nodes = cellCtx.nodes.toList(), weight = weight, align = align)

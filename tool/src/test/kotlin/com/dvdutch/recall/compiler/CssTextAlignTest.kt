@@ -72,6 +72,21 @@ class CssTextAlignTest {
         assertEquals(BlockAlign.START, align(".x { text-align: justify }", "x"))
     }
 
+    @Test
+    fun ofAnElementsClassesTheLaterRuleWins() {
+        // As in a browser: equal specificity, so the stylesheet's order decides, not the attribute's.
+        val css = CssTextAlign.parse(".column { text-align: center } .left { text-align: left }")
+        assertEquals(BlockAlign.START, css.alignForClasses(listOf("column", "left")))
+        assertEquals(BlockAlign.START, css.alignForClasses(listOf("left", "column")))
+    }
+
+    @Test
+    fun aClassDeclaredTwiceTakesItsLaterRule() {
+        val css = ".x { text-align: left } .y { text-align: right } .x { text-align: center }"
+        assertEquals(BlockAlign.CENTER, align(css, "x"))
+        assertEquals(BlockAlign.CENTER, CssTextAlign.parse(css).alignForClasses(listOf("x", "y")))
+    }
+
     // --- display: flex detection ---------------------------------------------
 
     @Test
@@ -149,5 +164,12 @@ class CssTextAlignTest {
         val css = ".a, .b { flex: 1 }"
         assertEquals(1f, flex(css, "a"))
         assertEquals(1f, flex(css, "b"))
+    }
+
+    @Test
+    fun ofAnElementsClassesTheLaterFlexWins() {
+        val css = CssTextAlign.parse(".column { flex: 1 } .wide { flex: 2 }")
+        assertEquals(2f, css.flexForClasses(listOf("column", "wide")))
+        assertEquals(2f, flex(".x { flex: 1 } .x { flex: 2 }", "x"))
     }
 }
