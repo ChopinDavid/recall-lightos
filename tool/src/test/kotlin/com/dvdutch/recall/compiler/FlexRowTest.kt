@@ -168,6 +168,54 @@ class FlexRowTest {
         assertEquals(BlockAlign.CENTER, row.cells[1].align)
     }
 
+    // --- cells take the card's CSS as a browser gives it to flex items --------
+
+    /** Three verb forms side by side in half-size text, each cell a `<span>`. */
+    private val verbFormsCss = """
+        .word-card { font-size: 28px }
+        .forms { font-size: 14px }
+        .forms-row { display: flex }
+        .column { flex: 1; text-align: center }
+        .left { text-align: left }
+        .right { text-align: right }
+    """.trimIndent()
+
+    private val verbFormsHtml = """
+        <div class="word-card"><div class="forms"><div class="forms-row">
+          <span class="column left">я говорю</span>
+          <span class="column">ты говоришь</span>
+          <span class="column right">они говорят</span>
+        </div></div></div>
+    """.trimIndent()
+
+    @Test
+    fun spanCellsTakeTheSizeOfTheBlockAroundTheRow() {
+        // Text set straight in an inline cell used to come out at full size, twice what the
+        // card asks for: too wide for its column, so nearly every form was broken mid-word.
+        val row = compileHtml(verbFormsHtml, side = "back", css = verbFormsCss).single() as RowNode
+        val texts = row.cells.map { it.nodes.single() as TextNode }
+        assertEquals(listOf("я говорю", "ты говоришь", "они говорят"), texts.map { t -> t.runs.joinToString("") { it.s }.trim() })
+        assertEquals(listOf(0.5f, 0.5f, 0.5f), texts.map { it.scale })
+    }
+
+    @Test
+    fun aCellsOwnSizeStillWins() {
+        val css = "$verbFormsCss\n.tiny { font-size: 10px }"
+        val html = verbFormsHtml.replace("column right", "column right tiny")
+        val row = compileHtml(html, side = "back", css = css).single() as RowNode
+        assertEquals(listOf(0.5f, 0.5f, 10f / 28f), row.cells.map { (it.nodes.single() as TextNode).scale })
+    }
+
+    @Test
+    fun theVerbFormsAreAllCentred() {
+        // The deck puts the outer two at the edges (.left, .right), which leaves a pronoun at the
+        // edge of its verb rather than over it once it is on a line of its own, as it mostly is
+        // on the LP3. The class they share centres them, and that is what they go by.
+        val row = compileHtml(verbFormsHtml, side = "back", css = verbFormsCss).single() as RowNode
+        assertEquals(List(3) { BlockAlign.CENTER }, row.cells.map { it.align })
+        assertEquals(List(3) { BlockAlign.CENTER }, row.cells.map { (it.nodes.single() as TextNode).align })
+    }
+
     // --- Feature 2: text-align on block nodes --------------------------------
 
     @Test
