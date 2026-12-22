@@ -5,6 +5,7 @@ import com.dvdutch.recall.api.AnswerIn
 import com.dvdutch.recall.api.OcclusionNode
 import com.dvdutch.recall.api.OcclusionShapeState
 import com.dvdutch.recall.api.ShapeState
+import com.dvdutch.recall.api.StudyQueue
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
 import com.dvdutch.recall.api.UnsupportedNode
@@ -442,6 +443,36 @@ class LocalEngineApiTest {
         // Re-answering with the SAME (now stale) states must be rejected as stale.
         val second = runBlocking { api.answer(listOf(ans.copy(uuid = "test-uuid-0002"))) }
         assertEquals("stale", second.single().status, "re-answering stale states must be 'stale'")
+    }
+
+    @Test
+    fun `queue says which count each card comes from`() {
+        // New: a fresh note.
+        selectDeck(seedNote("QueueNew", "q", "a"))
+        val fresh = runBlocking { api.queue(20) }.cards.single()
+        assertEquals(StudyQueue.NEW, fresh.queue)
+
+        // Learning: the same card after Again is back in its steps (shown again via learn-ahead).
+        val again = AnswerIn(
+            uuid = "queue-uuid-0001",
+            cardId = fresh.cardId,
+            rating = "again",
+            states = fresh.states,
+            msTaken = 1500,
+            answeredAt = 1_700_000_000_000,
+        )
+        assertEquals("applied", runBlocking { api.answer(listOf(again)) }.single().status)
+        val learning = runBlocking { api.queue(20) }.cards.single { it.cardId == fresh.cardId }
+        assertEquals(StudyQueue.LEARNING, learning.queue)
+
+        // Review: a card scheduled as a review that is due today.
+        selectDeck(seedNote("QueueReview", "q", "a"))
+        val reviewId = runBlocking { api.queue(20) }.cards.single().cardId
+        onEngine {
+            it.setDueDate(listOf(reviewId), "0", anki.config.OptionalStringConfigKey.getDefaultInstance())
+        }
+        val review = runBlocking { api.queue(20) }.cards.single { it.cardId == reviewId }
+        assertEquals(StudyQueue.REVIEW, review.queue)
     }
 
     @Test

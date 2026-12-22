@@ -6,6 +6,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +32,7 @@ import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.Counts
 import com.dvdutch.recall.api.DetailsNode
 import com.dvdutch.recall.api.RenderNode
+import com.dvdutch.recall.api.StudyQueue
 import com.dvdutch.recall.api.RuleNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.SyncInfo
@@ -133,7 +136,7 @@ class StudyScreen(
                     )
                 }
 
-                CountsHeader(state.currentCounts(), state.marked())
+                CountsHeader(state.currentCounts(), state.marked(), state.currentQueue())
 
                 if (actionsOpen && state.hasCard()) {
                     // The card-actions menu takes over the body while open. Each action
@@ -279,25 +282,64 @@ private fun StudyState.marked(): Boolean = when (this) {
     else -> false
 }
 
+/** The queue the shown card comes from, whose count the header underlines; null with no card up. */
+private fun StudyState.currentQueue(): StudyQueue? = when (this) {
+    is StudyState.ShowingFront -> card.queue
+    is StudyState.ShowingBack -> card.queue
+    else -> null
+}
+
 
 /**
- * Slim `new · learning · review` header sitting under the top bar. A leading ★ appears
+ * Slim `new · learning · review` header sitting under the top bar. The count the shown card
+ * comes from ([queue]) is underlined, as in AnkiDroid's reviewer, so you can tell a new card
+ * from a review or a relearning one (relearning cards count as learning). A leading ★ appears
  * when the current note is [marked] (AnkiDroid's Mark Note) — a subtle, monochrome cue.
+ *
+ * Each piece is its own [LightText] (it takes no spans), in a [FlowRow] so a header too wide
+ * for the screen wraps between pieces rather than inside one.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CountsHeader(counts: Counts?, marked: Boolean) {
-    val body = counts?.let { "${it.new} new · ${it.learning} learning · ${it.review} review" }
-        ?: " "
-    val text = if (marked) "★ $body" else body
-    LightText(
-        text = text,
-        variant = LightTextVariant.Fine,
-        lighten = true,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 1f.gridUnitsAsDp(), vertical = 0.25f.gridUnitsAsDp()),
-    )
+private fun CountsHeader(counts: Counts?, marked: Boolean, queue: StudyQueue?) {
+    val modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 1f.gridUnitsAsDp(), vertical = 0.25f.gridUnitsAsDp())
+    if (counts == null) {
+        // Nothing counted yet: a blank line keeps the header's height.
+        LightText(text = " ", variant = LightTextVariant.Fine, lighten = true, modifier = modifier)
+        return
+    }
+    FlowRow(modifier = modifier) {
+        countsHeaderSegments(counts, marked, queue).forEach { segment ->
+            LightText(
+                text = segment.text,
+                variant = LightTextVariant.Fine,
+                lighten = true,
+                underline = segment.underlined,
+            )
+        }
+    }
 }
+
+/** One piece of the counts header: its text, and whether it is the shown card's count. */
+data class CountsSegment(val text: String, val underlined: Boolean = false)
+
+/**
+ * The counts header in order: an optional ★, then `N new`, `N learning` and `N review`
+ * between ` · ` separators, with the count of the shown card's [queue] underlined. The
+ * separators carry the spaces, so the underline runs under just the count and its word.
+ * Pure and unit-tested.
+ */
+fun countsHeaderSegments(counts: Counts, marked: Boolean, queue: StudyQueue?): List<CountsSegment> =
+    buildList {
+        if (marked) add(CountsSegment("★ "))
+        add(CountsSegment("${counts.new} new", underlined = queue == StudyQueue.NEW))
+        add(CountsSegment(" · "))
+        add(CountsSegment("${counts.learning} learning", underlined = queue == StudyQueue.LEARNING))
+        add(CountsSegment(" · "))
+        add(CountsSegment("${counts.review} review", underlined = queue == StudyQueue.REVIEW))
+    }
 
 /**
  * The card-actions menu: BURY CARD / SUSPEND CARD / MARK (or UNMARK) NOTE / CANCEL, each a

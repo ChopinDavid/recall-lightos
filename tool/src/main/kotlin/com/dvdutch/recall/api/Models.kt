@@ -81,7 +81,21 @@ data class CardPayload(
     // True when the marker was `[[type:nc:Field]]` — compare case-insensitively. Only
     // meaningful when [typeAnswerExpected] is non-null. Additive, defaults false.
     @SerialName("type_answer_ignore_accents") val typeAnswerIgnoreAccents: Boolean = false,
+    // Which of the three counts this card is drawn from, so the study header can underline
+    // it as AnkiDroid does. Additive with a safe default: null underlines nothing.
+    val queue: StudyQueue? = null,
 )
+
+/**
+ * The study queue a card comes from: which of the [Counts] it is counted in. Relearning
+ * cards (lapsed reviews back in their steps) are in the learning queue, as in Anki.
+ */
+@Serializable
+enum class StudyQueue {
+    @SerialName("new") NEW,
+    @SerialName("learning") LEARNING,
+    @SerialName("review") REVIEW,
+}
 
 @Serializable
 data class AnswerIn(
