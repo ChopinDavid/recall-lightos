@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,7 +109,7 @@ fun cardCopyStyle(base: TextStyle): TextStyle = base.copy(
  * `▢ [audio]` placeholder is retired: audio is real playback with a replay affordance
  * in StudyScreen, so this kind renders nothing.
  */
-private const val AUDIO_NODE_KIND = "audio"
+internal const val AUDIO_NODE_KIND = "audio"
 
 /** Wire value of [ClozeNode.state] for a cloze that is still hidden (question side). */
 private const val CLOZE_STATE_HIDDEN = "hidden"
@@ -148,7 +150,7 @@ private fun audioPlaceholder(): Placeholder = Placeholder(
  * How far each list level steps its items in, in em of the card base text (a browser's
  * 40px `<ul>` padding, scaled to the LP3's narrow column).
  */
-private const val LIST_INDENT_EM = 1.25f
+internal const val LIST_INDENT_EM = 1.25f
 
 /** The gap between a list marker and its item's text, in em of the card base text. */
 private const val LIST_MARKER_GAP_EM = 0.3f
@@ -297,9 +299,7 @@ private const val WORD_FIT_PASSES = 3
  */
 internal fun wordFitScale(measurer: TextMeasurer, text: AnnotatedString, style: TextStyle, maxWidth: Int): Float {
     if (maxWidth == Constraints.Infinity || maxWidth <= 0 || text.isEmpty()) return 1f
-    val placeholders = text.getStringAnnotations(0, text.length)
-        .filter { it.item.startsWith(AUDIO_INLINE_ID_PREFIX) }
-        .map { AnnotatedString.Range(audioPlaceholder(), it.start, it.end) }
+    val placeholders = audioPlaceholders(text)
     val placeholderEdges = placeholders.flatMap { listOf(it.start, it.end) }.toSet()
     var fit = 1f
     repeat(WORD_FIT_PASSES) {
@@ -326,6 +326,18 @@ internal fun wordFitScale(measurer: TextMeasurer, text: AnnotatedString, style: 
 
 /** The prefix of every inline audio glyph's id ([audioInlineId]). */
 private const val AUDIO_INLINE_ID_PREFIX = "audio:"
+
+/** The boxes [text]'s inline audio glyphs take, as measuring it needs them. */
+private fun audioPlaceholders(text: AnnotatedString): List<AnnotatedString.Range<Placeholder>> =
+    text.getStringAnnotations(0, text.length)
+        .filter { it.item.startsWith(AUDIO_INLINE_ID_PREFIX) }
+        .map { AnnotatedString.Range(audioPlaceholder(), it.start, it.end) }
+
+/** What [text] takes in [style]: its widest word at the least, or all of it on one line. */
+private fun contentWidth(measurer: TextMeasurer, text: AnnotatedString, style: TextStyle): ContentWidth {
+    val paragraph = measurer.measure(text, style, placeholders = audioPlaceholders(text)).multiParagraph
+    return ContentWidth(min = paragraph.minIntrinsicWidth, max = paragraph.maxIntrinsicWidth)
+}
 
 /**
  * Where [text]'s lines end in the middle of a word. [lineEnds] are the offsets the lines
@@ -785,8 +797,9 @@ private fun MarginGap(gapEm: Float) {
  * Renders a [RowNode] as a horizontal [Row] of cells, all TOP-aligned vertically
  * (so a short corner label flanks the FIRST line of a tall centre column). A cell
  * with a `null` weight wraps its content (the flanking first/last corners); a
- * weighted cell takes its share of the leftover width (the centre column). Each
- * cell stacks its own nodes vertically, horizontally placed per [RowCell.align].
+ * weighted cell takes its share of the leftover width (the centre column), and more
+ * when its widest word needs it ([rowCellWidths]). Each cell stacks its own nodes
+ * vertically, horizontally placed per [RowCell.align].
  */
 @Composable
 private fun RenderRow(
@@ -795,19 +808,45 @@ private fun RenderRow(
     modifier: Modifier = Modifier,
     onPlayTrack: (Int) -> Unit = {},
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
-    ) {
-        for (cell in node.cells) {
-            RenderRowCell(cell = cell, mediaLoader = mediaLoader, onPlayTrack = onPlayTrack)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val widths = rememberCellWidths(node, constraints.maxWidth)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            node.cells.forEachIndexed { index, cell ->
+                RenderRowCell(cell = cell, width = widths?.get(index), mediaLoader = mediaLoader, onPlayTrack = onPlayTrack)
+            }
         }
     }
 }
 
+/** [rowCellWidths] for [node] in a row [maxWidth] px wide, measured in the card's type. */
+@Composable
+private fun rememberCellWidths(node: RowNode, maxWidth: Int): List<Float>? {
+    val measurer = rememberTextMeasurer()
+    val style = cardCopyStyle(LightThemeTokens.typography.copy)
+    val em = with(LocalDensity.current) { style.fontSize.toPx() }
+    val sections = LocalDisclosureState.current
+    // Derived, so that opening a section inside a cell measures the row again.
+    val widths by remember(node, maxWidth, measurer, style, em, sections) {
+        derivedStateOf {
+            val measure = ContentMeasure(
+                em = em,
+                room = maxWidth.toFloat(),
+                isOpen = { sections?.isOpen(it) ?: it.open },
+            ) { runs, scale -> contentWidth(measurer, runsToAnnotatedString(runs), style.scaledBy(scale)) }
+            rowCellWidths(maxWidth.toFloat(), node.cells.map { it.weight }, measure.cells(node.cells))
+        }
+    }
+    return widths
+}
+
+/** One cell of a [RenderRow]; [width] is the px [rowCellWidths] gives it, null to go by its weight. */
 @Composable
 private fun RowScope.RenderRowCell(
     cell: RowCell,
+    width: Float?,
     mediaLoader: MediaLoader?,
     onPlayTrack: (Int) -> Unit = {},
 ) {
@@ -817,7 +856,12 @@ private fun RowScope.RenderRowCell(
     // corner content per the cell's role.
     val weight = cell.weight
     val weighted = weight != null
-    val cellModifier = if (weight != null) Modifier.weight(weight) else Modifier
+    val cellModifier = when {
+        // The widths themselves as weights: the row shares out exactly the space it has.
+        weight != null -> Modifier.weight(width?.coerceAtLeast(1f) ?: weight)
+        width != null -> Modifier.widthIn(max = with(LocalDensity.current) { width.toDp() })
+        else -> Modifier
+    }
     // Task 2: stack the cell's blocks with the SAME collapsed em gaps the top-level
     // column uses ([collapsedTopGapsEm]). Without this the cell dropped every in-cell
     // margin — so the FIRST divider (inside this centre cell) got no .7em gap while the
