@@ -10,6 +10,7 @@ import com.dvdutch.recall.api.RuleNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
 import com.dvdutch.recall.api.UnsupportedNode
+import com.dvdutch.recall.compiler.InlineFlow
 import com.dvdutch.recall.compiler.compileHtml
 import kotlin.random.Random
 import kotlin.test.Test
@@ -20,7 +21,8 @@ import kotlin.test.assertTrue
 
 /**
  * [rowCellWidths] and [ContentMeasure]: a row's columns share the width as a browser's flex row
- * does, so a column is never narrower than its widest word while another has room to give.
+ * does, so a column is never narrower than its widest word while another has room to give; and
+ * [fitRow], which keeps the lines of text in a row, like a verb's three forms, looking alike.
  */
 class RowWidthsTest {
 
@@ -135,17 +137,21 @@ class RowWidthsTest {
 
     @Test
     fun `neighbouring cells keep a gap between their words`() {
-        // A quarter of the 20 px text size, half of it on each side that has a neighbour.
+        // 0.3 of the 20 px text size, half of it on each side that has a neighbour.
         val widths = measure.cells(listOf(cell(text("one")), cell(text("two")), cell(text("three"))))
-        assertEquals(listOf(30f + 2.5f, 30f + 5f, 50f + 2.5f), widths.map { it.min })
-        // An empty cell needs no room, not even for a gap.
-        assertEquals(ContentWidth(0f, 0f), measure.cells(listOf(cell(), cell(text("two")))).first())
+        assertEquals(listOf(30f + 3f, 30f + 6f, 50f + 3f), widths.map { it.min })
+    }
+
+    @Test
+    fun `an empty cell needs no gap, and nor does the one beside it`() {
+        // The corners of a header, hidden on the card's front.
+        assertEquals(listOf(0f, 30f, 0f), measure.cells(listOf(cell(), cell(text("two")), cell())).map { it.min })
     }
 
     @Test
     fun `a row inside a column needs room for all of its cells`() {
         val row = RowNode(listOf(cell(text("three")), cell(text("seventeen"))))
-        assertEquals(ContentWidth(50f + 5f + 90f, 50f + 5f + 90f), need(row))
+        assertEquals(ContentWidth(50f + 6f + 90f, 50f + 6f + 90f), need(row))
     }
 
     @Test
@@ -182,16 +188,87 @@ class RowWidthsTest {
         assertEquals(ContentWidth(0f, 0f), need())
     }
 
+    // --- lines of text side by side ------------------------------------------
+
+    private fun fit(available: Int, vararg cells: RowCell) = fitRow(cells.toList(), available.toFloat(), measure)
+    private fun FittedRow.text(i: Int) = cells[i].nodes.single() as TextNode
+    private fun FittedRow.texts() = cells.indices.map { i -> text(i).runs.joinToString("") { it.s } }
+
+    @Test
+    fun `short forms with room for them stay on one line`() {
+        val row = fit(300, cell(text("I am")), cell(text("you are")), cell(text("they are")))
+        assertEquals(listOf("I am", "you are", "they are"), row.texts())
+        assertEquals(listOf(1f, 1f, 1f), row.cells.indices.map { row.text(it).scale })
+    }
+
+    @Test
+    fun `when one form needs two lines, all of them take two`() {
+        // "I go" would fit its third of the row; "they went" (90 px and its gap) wouldn't.
+        val row = fit(270, cell(text("I go")), cell(text("you go")), cell(text("they went")))
+        assertEquals(listOf("I\ngo", "you\ngo", "they\nwent"), row.texts())
+    }
+
+    @Test
+    fun `a form that would touch its neighbour counts as not fitting`() {
+        // 90 px of text in 90 px columns: on one line, but with nothing between them.
+        assertEquals(listOf("I\ngo", "they\nwent", "they\nwent"), fit(270, cell(text("I go")), cell(text("they went")), cell(text("they went"))).texts())
+        assertEquals(listOf("I go", "they went", "they went"), fit(300, cell(text("I go")), cell(text("they went")), cell(text("they went"))).texts())
+    }
+
+    @Test
+    fun `only rows of two-word texts break alike`() {
+        val phrase = fit(200, cell(text("a few words here")), cell(text("I go")))
+        assertEquals(listOf("a few words here", "I go"), phrase.texts())
+        val spoken = TextNode(listOf(TextRun("you went"), TextRun("", audioTrack = 0)))
+        assertEquals(listOf("I go", "you went"), fit(120, cell(text("I go")), cell(spoken)).texts())
+        val alone = fit(150, cell(text("I go")), cell(text("seventeen")))
+        assertEquals(listOf("I go", "seventeen"), alone.texts())
+    }
+
+    @Test
+    fun `a row with no width to share does no harm`() {
+        assertEquals(listOf("I go", "you go"), fit(0, cell(text("I go")), cell(text("you go"))).texts())
+        assertEquals(listOf(emptyList<RenderNode>(), emptyList()), fit(0, cell(), cell()).cells.map { it.nodes })
+    }
+
+    @Test
+    fun `the break keeps the words' own styles`() {
+        val styled = TextNode(listOf(TextRun("they "), TextRun("went", b = true)), scale = 0.5f)
+        val row = fit(80, cell(styled), cell(text("I go")))
+        assertEquals(listOf(TextRun("they\n"), TextRun("went", b = true)), row.text(0).runs)
+        assertEquals(0.5f, row.text(0).scale)
+    }
+
+    @Test
+    fun `texts that have to shrink all shrink alike, and keep their gap`() {
+        // 50 + 90 + 40 px of words and 2 gaps of 6 in 144 px: 75% of all of it.
+        val row = fit(144, cell(text("three")), cell(text("seventeen", scale = 0.5f), text("seventeen")), cell(text("four")))
+        val widths = assertNotNull(row.widths)
+        assertEquals(listOf(53f, 96f, 43f).map { it * 0.75f }, widths)
+        // A shade under 75%, so that rounding in the font can't break a word again.
+        assertEquals(listOf(0.735f, 0.735f), listOf(row.text(0).scale, row.text(2).scale))
+        // A cell that is more than a piece of text looks after its own.
+        assertEquals(listOf(0.5f, 1f), row.cells[1].nodes.map { (it as TextNode).scale })
+    }
+
+    @Test
+    fun `a row left to its weights keeps its cells as they are`() {
+        val cells = listOf(cell(text("one two")), cell(text("a".repeat(200))))
+        val row = fitRow(cells, 300f, measure)
+        assertNull(row.widths)
+        assertEquals(cells, row.cells)
+    }
+
     // --- the cards this is for -----------------------------------------------
 
     /** The LP3's card text, near enough: 78.75 px (30sp), 42 px to a Cyrillic letter, on a 920 px line. */
     private val phone = ContentMeasure(em = 78.75f, room = LINE) { runs, scale ->
-        val text = runs.joinToString("") { it.s }.trim()
+        val text = runs.joinToString("") { it.s }
         ContentWidth(min = text.split(' ').maxOf { it.length } * 42f * scale, max = text.length * 42f * scale)
     }
 
-    /** The header and nested verb-form rows of a Russian Core 5000 verb card, laid out on the phone. */
-    private fun verbCard(ya: String, ty: String, oni: String): Pair<List<Float>, List<Pair<Float, Float>>> {
+    /** A Russian Core 5000 verb card laid out on the phone: its header's columns, and its three forms. */
+    private fun verbCard(ya: String, ty: String, oni: String): Pair<List<Float>, List<Form>> {
         val css = """
             .prettify-flashcard { font-size: 28px }
             .header-container { display: flex; justify-content: space-between }
@@ -214,35 +291,54 @@ class RowWidthsTest {
               <div class="right-text">D 100</div>
             </div></div>
         """.trimIndent()
-        val header = compileHtml(html, side = "back", css = css).single() as RowNode
-        fun widths(row: RowNode, available: Float) =
-            assertNotNull(rowCellWidths(available, row.cells.map { it.weight }, phone.cells(row.cells)))
-        val columns = widths(header, LINE)
+        val card = InlineFlow.apply(compileHtml(html, side = "back", css = css)).single() as RowNode
+        val header = fitRow(card.cells, LINE, phone)
+        val columns = assertNotNull(header.widths)
         val forms = header.cells[1].nodes.first { it is RowNode } as RowNode
-        return columns to widths(forms, columns[1]).zip(listOf(ya, ty, oni).map { it.length * 21f })
+        val row = fitRow(forms.cells, columns[1], phone)
+        return columns to row.cells.zip(assertNotNull(row.widths)) { cell, width ->
+            val text = cell.nodes.single() as TextNode
+            Form(text.runs.joinToString("") { it.s }, text.scale, width)
+        }
+    }
+
+    /** One of the three forms as drawn, in a column [width] px wide. */
+    private data class Form(val text: String, val scale: Float, val width: Float) {
+        val word: Float get() = text.split(' ', '\n').maxOf { it.length } * 42f * scale
     }
 
     @Test
-    fun `short verb forms sit in three equal columns`() {
-        val (columns, forms) = verbCard("знаю", "знаешь", "знают")
+    fun `the shortest verb forms sit on one line in three equal columns`() {
+        val (columns, forms) = verbCard("ем", "ешь", "едят")
         columns.zip(listOf(LINE / 6, LINE * 2 / 3, LINE / 6)) { got, share -> assertEquals(share, got, 0.1f) }
-        for ((width, _) in forms) assertEquals(LINE * 2 / 9, width, 0.1f)
+        for (form in forms) assertEquals(LINE * 2 / 9, form.width, 0.1f)
+        assertEquals(listOf("я ем", "ты ешь", "они едят"), forms.map { it.text })
+    }
+
+    @Test
+    fun `a form that fits on one line still lines up with the two that don't`() {
+        // Nearly half of the deck's verbs: "я говорю" fits its column, the other two don't.
+        val (_, forms) = verbCard("говорю", "говоришь", "говорят")
+        assertEquals(listOf("я\nговорю", "ты\nговоришь", "они\nговорят"), forms.map { it.text })
     }
 
     @Test
     fun `long verb forms keep whole, the corners giving way`() {
-        // 14 letters need 294 px, where an equal third of the middle column has 204.
-        val (columns, forms) = verbCard("открываюсь", "разговариваешь", "открываются")
+        // 12 letters need 252 px, where an equal third of the middle column has 204.
+        val (columns, forms) = verbCard("открываюсь", "открываешься", "открываются")
         assertTrue(columns[1] > LINE * 2 / 3 + 50f, "the middle column grows: $columns")
-        for ((width, word) in forms) assertTrue(width >= word, "$word px of word in $width px: $forms")
+        for (form in forms) assertTrue(form.scale == 0.5f && form.word < form.width, "$form")
+        assertTrue(columns[0] >= 45f && columns[2] >= 45f, "the corners keep their labels whole: $columns")
     }
 
     @Test
-    fun `the longest verb forms shrink a little, all alike`() {
+    fun `the longest verb forms shrink a little, all alike, and don't touch`() {
         val (_, forms) = verbCard("останавливаюсь", "останавливаешься", "останавливаются")
-        val fits = forms.map { (width, word) -> width / word }
-        for (fit in fits) assertTrue(fit in 0.85f..1f, "$fits")
-        assertTrue(fits.max() - fits.min() < 0.03f, "$fits")
+        assertEquals(1, forms.map { it.scale }.distinct().size, "$forms")
+        assertTrue(forms[0].scale / 0.5f in 0.75f..0.9f, "$forms")
+        // Centred in their columns, the words are half of each column's spare width from its edge.
+        val spare = forms.map { (it.width - it.word) / 2 }
+        for ((a, b) in spare.zipWithNext()) assertTrue(a + b >= 15f, "only ${a + b} px between two of $forms")
     }
 
     private companion object {

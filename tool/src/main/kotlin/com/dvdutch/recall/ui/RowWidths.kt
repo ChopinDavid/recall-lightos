@@ -11,6 +11,7 @@ import com.dvdutch.recall.api.RuleNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
 import com.dvdutch.recall.api.UnsupportedNode
+import com.dvdutch.recall.compiler.InlineFlow
 
 /**
  * How much width some card content takes, in px: at the least, with every word still whole
@@ -21,7 +22,7 @@ internal data class ContentWidth(val min: Float, val max: Float)
 private val NO_WIDTH = ContentWidth(0f, 0f)
 
 /** The room a row leaves between the words of neighbouring cells, in em of the card base text. */
-private const val CELL_GAP_EM = 0.25f
+private const val CELL_GAP_EM = 0.3f
 
 /**
  * Works out the [ContentWidth] of a row's cells, for [rowCellWidths]. [em] is the card base text
@@ -35,22 +36,24 @@ internal class ContentMeasure(
     private val isOpen: (DetailsNode) -> Boolean = { it.open },
     private val measureText: (runs: List<TextRun>, scale: Float) -> ContentWidth,
 ) {
-    /** What each of a row's [cells] takes, half the gap to each neighbour included. */
-    fun cells(cells: List<RowCell>): List<ContentWidth> = cells.mapIndexed { i, cell ->
-        val content = column(cell.nodes)
-        val neighbours = listOf(i - 1, i + 1).count { it in cells.indices }
-        val gap = neighbours * CELL_GAP_EM / 2 * em
-        ContentWidth(
-            min = if (content.min > 0f) content.min + gap else 0f,
-            max = if (content.max > 0f) content.max + gap else 0f,
-        )
+    /** What each of a row's [cells] takes, half the gap to each neighbour with something in it included. */
+    fun cells(cells: List<RowCell>): List<ContentWidth> {
+        val contents = cells.map { column(it.nodes) }
+        return contents.mapIndexed { i, content ->
+            val neighbours = listOf(i - 1, i + 1).count { (contents.getOrNull(it) ?: NO_WIDTH).max > 0f }
+            val gap = neighbours * CELL_GAP_EM / 2 * em
+            ContentWidth(
+                min = if (content.min > 0f) content.min + gap else 0f,
+                max = if (content.max > 0f) content.max + gap else 0f,
+            )
+        }
     }
 
     private fun column(nodes: List<RenderNode>): ContentWidth = nodes.map(::node).fold(NO_WIDTH, ::widest)
 
     private fun node(node: RenderNode): ContentWidth = when (node) {
         is TextNode -> text(node.runs, node.scale, steps = node.indent)
-        is ClozeNode -> text(listOf(TextRun(node.text ?: "[${node.hint ?: "..."}]", b = true)))
+        is ClozeNode -> text(listOf(TextRun(InlineFlow.clozeLabel(node), b = true)))
         is RowNode -> cells(node.cells).fold(NO_WIDTH) { sum, it -> ContentWidth(sum.min + it.min, sum.max + it.max) }
         is DetailsNode -> {
             // The chevron takes a list step, which the body lines up past.
@@ -78,14 +81,50 @@ internal class ContentMeasure(
     private fun widest(a: ContentWidth, b: ContentWidth) = ContentWidth(maxOf(a.min, b.min), maxOf(a.max, b.max))
 }
 
+/** A row as it is drawn: its [cells], and each one's width in px (null to go by their weights). */
+internal class FittedRow(val cells: List<RowCell>, val widths: List<Float>?)
+
+/**
+ * Fits a row of [cells] to [available] px: its columns by [rowCellWidths], and the cells that are
+ * a single piece of text, like the я / ты / они forms of a verb, so that they look alike:
+ *
+ *  - when the words don't fit side by side, these texts all shrink by the same share, and the gap
+ *    between them with them;
+ *  - when every cell is two words, and one of them has no room for both on a line, all of them
+ *    break there. A short form would otherwise sit on one line next to two that take two.
+ */
+internal fun fitRow(cells: List<RowCell>, available: Float, measure: ContentMeasure): FittedRow {
+    val content = measure.cells(cells)
+    val widths = rowCellWidths(available, cells.map { it.weight }, content) ?: return FittedRow(cells, null)
+    val needed = content.map { it.min }.sum()
+    val scale = if (needed > available) available / needed * WORD_FIT_MARGIN else 1f
+    val texts = cells.map { it.nodes.singleOrNull() as? TextNode }
+    val inTwo = texts.map { it?.let(::onTwoLines) }
+    val oneMustBreak = content.zip(widths).any { (cell, width) -> cell.max * scale > width }
+    val drawn = if (oneMustBreak && null !in inTwo) inTwo else texts
+    val fitted = cells.zip(drawn) { cell, text ->
+        if (text == null) cell else cell.copy(nodes = listOf(text.copy(scale = text.scale * scale)))
+    }
+    return FittedRow(fitted, widths)
+}
+
+/** [node] with its two words on a line each, or null if it is anything but two plain words. */
+private fun onTwoLines(node: TextNode): TextNode? {
+    // One space is one gap between words: InlineFlow leaves none at the ends and never two in a row.
+    val words = node.runs.joinToString("") { it.s }.split(' ')
+    if (words.size != 2 || words.any { it.isEmpty() || '\n' in it }) return null
+    if (node.runs.any { it.audioTrack != null || it.marker || it.pre }) return null
+    return node.copy(runs = node.runs.map { it.copy(s = it.s.replace(' ', '\n')) })
+}
+
 /**
  * The width of each cell of a row [available] px wide, shared out as a browser's flex row does it.
  * A cell with a weight (`flex: 1`) takes its share of the row, and one without is as wide as its
  * [content]; but none gets less than its widest word needs while another has room to give.
  *
- * When the widest words don't fit side by side even so, every cell gives up the same part, so
- * their text shrinks alike ([wordFitScale]). Null if that would take text below [MIN_WORD_FIT] (a
- * web address in one cell) or squeeze out a picture: the row is then best left to its weights.
+ * When the widest words don't fit side by side even so, every cell gives up the same part. Null if
+ * that would take text below [MIN_WORD_FIT] (a web address in one cell) or squeeze out a picture:
+ * the row is then best left to its weights.
  */
 internal fun rowCellWidths(available: Float, weights: List<Float?>, content: List<ContentWidth>): List<Float>? {
     val needed = content.map { it.min }

@@ -207,14 +207,13 @@ class FlexRowTest {
     }
 
     @Test
-    fun aCellAlignsByTheLaterOfItsRules() {
-        // `class="column left"`: both classes set text-align, and .left comes later in the CSS.
+    fun theVerbFormsAreAllCentred() {
+        // The deck puts the outer two at the edges (.left, .right), which leaves a pronoun at the
+        // edge of its verb rather than over it once it is on a line of its own, as it mostly is
+        // on the LP3. The class they share centres them, and that is what they go by.
         val row = compileHtml(verbFormsHtml, side = "back", css = verbFormsCss).single() as RowNode
-        assertEquals(listOf(BlockAlign.START, BlockAlign.CENTER, BlockAlign.END), row.cells.map { it.align })
-        assertEquals(
-            listOf(BlockAlign.START, BlockAlign.CENTER, BlockAlign.END),
-            row.cells.map { (it.nodes.single() as TextNode).align },
-        )
+        assertEquals(List(3) { BlockAlign.CENTER }, row.cells.map { it.align })
+        assertEquals(List(3) { BlockAlign.CENTER }, row.cells.map { (it.nodes.single() as TextNode).align })
     }
 
     // --- Feature 2: text-align on block nodes --------------------------------

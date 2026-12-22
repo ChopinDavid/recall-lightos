@@ -5,8 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * That a card's rows are drawn at the widths [rowCellWidths] works out (its own tests are in
- * [RowWidthsTest]).
+ * That a card's rows are drawn as [fitRow] fits them (its own tests are in [RowWidthsTest]).
  *
  * There is no Compose-test dependency in `:tool`, so like [SyncSetupNavWiringTest] these read the
  * renderer's source: coarse, but they fail loudly if a row goes back to its bare weights, which
@@ -26,10 +25,10 @@ class RowWidthsWiringTest {
     @Test
     fun `a row measures its cells and shares out the width it has`() {
         val row = body("RenderRow")
-        assertTrue("rememberCellWidths(node, constraints.maxWidth)" in row, "RenderRow must work out its cells' widths")
-        assertTrue("width = widths?.get(index)" in row, "RenderRow must give each cell its width")
-        val widths = body("rememberCellWidths")
-        assertTrue("rowCellWidths(" in widths && "measure.cells(node.cells)" in widths, "the widths must come from the cells' content")
+        assertTrue("rememberFittedRow(node, constraints.maxWidth)" in row, "RenderRow must fit its cells to its width")
+        assertTrue("row.cells.forEachIndexed" in row, "RenderRow must draw the cells as they were fitted")
+        assertTrue("width = row.widths?.get(index)" in row, "RenderRow must give each cell its width")
+        assertTrue("fitRow(node.cells, " in body("rememberFittedRow"), "the fit must come from the cells' content")
     }
 
     @Test

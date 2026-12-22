@@ -286,7 +286,7 @@ private fun LightAnnotatedCopy(
 internal const val MIN_WORD_FIT = 0.6f
 
 /** Room left beside a fitted word, so rounding in the font's metrics can't break it again. */
-private const val WORD_FIT_MARGIN = 0.98f
+internal const val WORD_FIT_MARGIN = 0.98f
 
 /** Most layouts [wordFitScale] tries before settling. */
 private const val WORD_FIT_PASSES = 3
@@ -798,7 +798,7 @@ private fun MarginGap(gapEm: Float) {
  * (so a short corner label flanks the FIRST line of a tall centre column). A cell
  * with a `null` weight wraps its content (the flanking first/last corners); a
  * weighted cell takes its share of the leftover width (the centre column), and more
- * when its widest word needs it ([rowCellWidths]). Each cell stacks its own nodes
+ * when its widest word needs it ([fitRow]). Each cell stacks its own nodes
  * vertically, horizontally placed per [RowCell.align].
  */
 @Composable
@@ -809,40 +809,40 @@ private fun RenderRow(
     onPlayTrack: (Int) -> Unit = {},
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val widths = rememberCellWidths(node, constraints.maxWidth)
+        val row = rememberFittedRow(node, constraints.maxWidth)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
         ) {
-            node.cells.forEachIndexed { index, cell ->
-                RenderRowCell(cell = cell, width = widths?.get(index), mediaLoader = mediaLoader, onPlayTrack = onPlayTrack)
+            row.cells.forEachIndexed { index, cell ->
+                RenderRowCell(cell = cell, width = row.widths?.get(index), mediaLoader = mediaLoader, onPlayTrack = onPlayTrack)
             }
         }
     }
 }
 
-/** [rowCellWidths] for [node] in a row [maxWidth] px wide, measured in the card's type. */
+/** [node]'s cells fitted ([fitRow]) to a row [maxWidth] px wide, measured in the card's type. */
 @Composable
-private fun rememberCellWidths(node: RowNode, maxWidth: Int): List<Float>? {
+private fun rememberFittedRow(node: RowNode, maxWidth: Int): FittedRow {
     val measurer = rememberTextMeasurer()
     val style = cardCopyStyle(LightThemeTokens.typography.copy)
     val em = with(LocalDensity.current) { style.fontSize.toPx() }
     val sections = LocalDisclosureState.current
-    // Derived, so that opening a section inside a cell measures the row again.
-    val widths by remember(node, maxWidth, measurer, style, em, sections) {
+    // Derived, so that opening a section inside a cell fits the row again.
+    val row by remember(node, maxWidth, measurer, style, em, sections) {
         derivedStateOf {
             val measure = ContentMeasure(
                 em = em,
                 room = maxWidth.toFloat(),
                 isOpen = { sections?.isOpen(it) ?: it.open },
             ) { runs, scale -> contentWidth(measurer, runsToAnnotatedString(runs), style.scaledBy(scale)) }
-            rowCellWidths(maxWidth.toFloat(), node.cells.map { it.weight }, measure.cells(node.cells))
+            fitRow(node.cells, maxWidth.toFloat(), measure)
         }
     }
-    return widths
+    return row
 }
 
-/** One cell of a [RenderRow]; [width] is the px [rowCellWidths] gives it, null to go by its weight. */
+/** One cell of a [RenderRow]; [width] is the px [fitRow] gives it, null to go by its weight. */
 @Composable
 private fun RowScope.RenderRowCell(
     cell: RowCell,

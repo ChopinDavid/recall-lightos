@@ -18,21 +18,11 @@ import com.dvdutch.recall.api.BlockAlign
  * nothing and the compiler falls back to its default vertical linearization.
  */
 class CssTextAlign private constructor(
-    private val classAlign: Map<String, Rule<BlockAlign>>,
+    private val classAlign: Map<String, BlockAlign>,
     private val flexRowClasses: Set<String>,
-    private val classFlex: Map<String, Rule<Float>>,
+    private val classFlex: Map<String, Float>,
     private val inlineBlockClasses: Set<String>,
 ) {
-    /** What a class rule sets, and the rule's place in the stylesheet. */
-    private data class Rule<T>(val order: Int, val value: T)
-
-    /**
-     * What applies to an element with [classes]: of their rules in this map, the one latest in
-     * the stylesheet, as in a browser (`.column { … } .left { … }` on `class="column left"`).
-     */
-    private fun <T> Map<String, Rule<T>>.winning(classes: List<String>): T? =
-        classes.mapNotNull { this[it] }.maxByOrNull { it.order }?.value
-
     /**
      * True iff any of [classes] declares `display: inline-block`. An inline-block's
      * own `text-align` governs only its INTERNAL content — its PLACEMENT within its
@@ -42,19 +32,25 @@ class CssTextAlign private constructor(
      */
     fun isInlineBlock(classes: List<String>): Boolean = classes.any { it in inlineBlockClasses }
 
-    /** The [BlockAlign] an element's [classes] give it (the latest rule wins), or null. */
-    fun alignForClasses(classes: List<String>): BlockAlign? = classAlign.winning(classes)
+    /** The [BlockAlign] for the first of [classes] that carries one, or null. */
+    fun alignForClasses(classes: List<String>): BlockAlign? {
+        for (c in classes) classAlign[c]?.let { return it }
+        return null
+    }
 
     /** True iff any of [classes] resolved to `display: flex` (row/unset direction). */
     fun isFlexRow(classes: List<String>): Boolean = classes.any { it in flexRowClasses }
 
     /**
-     * The positive `flex: <number>` weight an element's [classes] give it (the latest
-     * rule wins; bare-number form only, e.g. `flex: 1` / `flex: .25`), or null. Used as
-     * a Compose `Modifier.weight` so a `.left/.center/.right` header lays its cells out
+     * The positive `flex: <number>` weight for the first of [classes] that carries
+     * one (bare-number form only, e.g. `flex: 1` / `flex: .25`), or null. Used as a
+     * Compose `Modifier.weight` so a `.left/.center/.right` header lays its cells out
      * in true proportion (`.25 / 1 / .25` → equal corners, centred middle).
      */
-    fun flexForClasses(classes: List<String>): Float? = classFlex.winning(classes)
+    fun flexForClasses(classes: List<String>): Float? {
+        for (c in classes) classFlex[c]?.let { return it }
+        return null
+    }
 
     val isEmpty: Boolean get() = classAlign.isEmpty() && flexRowClasses.isEmpty()
 
@@ -98,12 +94,12 @@ class CssTextAlign private constructor(
             text = stripAtRules(text)
 
             val rootVars = collectRootVars(text)
-            val classAlign = mutableMapOf<String, Rule<BlockAlign>>()
+            val classAlign = mutableMapOf<String, BlockAlign>()
             val flexRowClasses = mutableSetOf<String>()
-            val classFlex = mutableMapOf<String, Rule<Float>>()
+            val classFlex = mutableMapOf<String, Float>()
             val inlineBlockClasses = mutableSetOf<String>()
 
-            for ((order, m) in RULE.findAll(text).withIndex()) {
+            for (m in RULE.findAll(text)) {
                 val selectors = m.groupValues[1]
                 val decls = m.groupValues[2]
                 val align = textAlignOf(decls, rootVars)
@@ -113,9 +109,9 @@ class CssTextAlign private constructor(
                 if (align == null && !flexRow && flex == null && !inlineBlock) continue
                 for (rawSel in selectors.split(",")) {
                     val cls = classOf(rawSel.trim()) ?: continue
-                    if (align != null) classAlign[cls] = Rule(order, align)
+                    if (align != null) classAlign.putIfAbsent(cls, align)
                     if (flexRow) flexRowClasses.add(cls)
-                    if (flex != null) classFlex[cls] = Rule(order, flex)
+                    if (flex != null) classFlex.putIfAbsent(cls, flex)
                     if (inlineBlock) inlineBlockClasses.add(cls)
                 }
             }
