@@ -16,6 +16,7 @@ import com.dvdutch.recall.audio.MediaPlayback
 import com.dvdutch.recall.study.StudyMachine
 import com.dvdutch.recall.study.StudyState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -133,6 +134,18 @@ class StudyViewModelTest {
     }
 
     // begin() starts the machine: studyStart + queue drive the surfaced state to the first card.
+    @Test
+    fun `the study screen knows when a sync is holding up its deck`() = withEnv("study-vm") { dir, _, ds ->
+        val activity = MutableStateFlow(true)
+        val engine = object : FakeEngine(dir, ds, collectionPresent = false) { override val syncing = activity }
+        val vm = build(Env(dir), ds, engine)
+        assertEquals(StudyState.Loading, vm.state.value)
+        assertEquals(false, vm.syncRunning.value, "a sync that's over in a moment isn't worth a line")
+        waitFor(timeoutMs = SYNC_LINE_DELAY_MS + 3_000, message = { "sync mentioned" }) { vm.syncRunning.value }
+        activity.value = false
+        waitFor(message = { "sync over" }) { !vm.syncRunning.value }
+    }
+
     @Test
     fun `begin starts the machine and surfaces the first card`() {
         withVm { vm, env ->

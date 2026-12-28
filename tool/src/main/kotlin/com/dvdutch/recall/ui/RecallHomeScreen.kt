@@ -68,6 +68,7 @@ class RecallHomeScreen(sealedActivity: SealedLightActivity) :
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
         val mediaDownloading by viewModel.mediaDownloading.collectAsState()
+        val syncRunning by viewModel.syncRunning.collectAsState()
 
         // The very first show fires onScreenShow -> load(); this covers the
         // in-Compose initial paint too (idempotent with onScreenShow).
@@ -137,7 +138,7 @@ class RecallHomeScreen(sealedActivity: SealedLightActivity) :
                     when (val mode = state.mode) {
                         is HomeMode.Loading,
                         is HomeMode.NeedsFirstRun,
-                        is HomeMode.NeedsAttention -> CenteredMessage("…")
+                        is HomeMode.NeedsAttention -> CenteredMessage(loadingDecksLine(syncRunning))
 
                         is HomeMode.Error -> ErrorBody(
                             message = mode.message,

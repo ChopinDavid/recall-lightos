@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import com.dvdutch.recall.prefs.RecallPreferences
 import com.dvdutch.recall.prefs.RecallStorage
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -29,6 +30,9 @@ open class RecallEngine(
 
     /** The app-wide follower of background media syncs (see [MediaSyncTracker]). */
     open val mediaTracker: MediaSyncTracker get() = MediaSyncTracker.shared
+
+    /** Whether a sync is under way anywhere in the app (see [SyncActivity]). */
+    open val syncing: Flow<Boolean> get() = holder.syncActivity.active
 
     /** Reads the persisted sync config; blank fields make the controller unconfigured. */
     open suspend fun syncConfig(): SyncConfig {

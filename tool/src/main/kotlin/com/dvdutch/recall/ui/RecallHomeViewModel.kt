@@ -26,7 +26,7 @@ import java.io.File
 
 /** What the deck-list screen is currently showing. */
 sealed interface HomeMode {
-    /** Prefs not yet read, or a decks load is in flight. */
+    /** Prefs not yet read, or a decks load is in flight ([loadingDecksLine]). */
     data object Loading : HomeMode
 
     /** No collection downloaded yet — the screen navigates to first-run. */
@@ -113,6 +113,11 @@ class RecallHomeViewModel(
      */
     val mediaDownloading: StateFlow<Boolean> = engine.mediaTracker.active
         .heldFor(MEDIA_LINE_DELAY_MS)
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** True while a sync has been going long enough to be why the decks aren't here yet. */
+    val syncRunning: StateFlow<Boolean> = engine.syncing
+        .heldFor(SYNC_LINE_DELAY_MS)
         .stateIn(scope, SharingStarted.Eagerly, false)
 
     /**

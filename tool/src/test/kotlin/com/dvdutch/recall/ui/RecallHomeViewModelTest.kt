@@ -4,6 +4,7 @@ import com.dvdutch.recall.api.Deck
 import com.dvdutch.recall.prefs.RecallPreferences
 import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -235,6 +236,20 @@ class RecallHomeViewModelTest {
             }
             val after = runBlocking { ds.data.first() }[RecallPreferences.EXPANDED_DECK_IDS]
             assertTrue(after.isNullOrEmpty(), "collapse removes the id, was $after")
+        }
+    }
+
+    // Why the decks aren't here yet, once a sync has run long enough to be the reason.
+    @Test
+    fun `Home knows when a sync is holding up its decks`() {
+        val activity = MutableStateFlow(false)
+        vm({ dir, ds -> object : FakeEngine(dir, ds) { override val syncing = activity } }) { vm, _, _ ->
+            assertEquals(false, vm.syncRunning.value)
+            activity.value = true
+            assertEquals(false, vm.syncRunning.value, "a sync that's over in a moment isn't worth a line")
+            waitFor(timeoutMs = SYNC_LINE_DELAY_MS + 3_000, message = { "sync mentioned" }) { vm.syncRunning.value }
+            activity.value = false
+            waitFor(message = { "sync over" }) { !vm.syncRunning.value }
         }
     }
 
