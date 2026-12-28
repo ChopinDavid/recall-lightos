@@ -19,9 +19,9 @@ class FinishedCopyTest {
     private fun counts(new: Int = 0, learning: Int = 0, review: Int = 0) =
         Counts(new = new, learning = learning, review = review)
 
-    // The reviewed-count line is always present, whatever the counts.
+    // The reviewed-count line is there whenever something was reviewed, whatever the counts.
     @Test
-    fun `always reports the reviewed count`() {
+    fun `reports the reviewed count`() {
         assertEquals("session done — 7 reviewed", FinishedCopy.lines(7, counts()).first())
     }
 
@@ -57,8 +57,20 @@ class FinishedCopyTest {
     @Test
     fun `null counts falls back to plain congrats`() {
         assertEquals(
-            listOf("session done — 0 reviewed", "all caught up"),
-            FinishedCopy.lines(0, null),
+            listOf("session done — 2 reviewed", "all caught up"),
+            FinishedCopy.lines(2, null),
+        )
+    }
+
+    // A deck opened with nothing to study: there was no session to be done with, and
+    // "0 reviewed" would sit right above what was reviewed earlier today.
+    @Test
+    fun `a deck with nothing to study doesn't report a session`() {
+        assertEquals(listOf("all caught up"), FinishedCopy.lines(0, counts()))
+        assertEquals(listOf("all caught up"), FinishedCopy.lines(0, null))
+        assertEquals(
+            listOf("2 cards will be due again later today"),
+            FinishedCopy.lines(0, counts(learning = 2)),
         )
     }
 
