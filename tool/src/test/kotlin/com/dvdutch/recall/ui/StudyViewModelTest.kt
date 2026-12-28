@@ -169,7 +169,7 @@ class StudyViewModelTest {
         withVm { vm, env ->
             env.api.startScript.add(StudyStartResponse(counts(new = 2), SyncInfo(true, "ok")))
             env.api.queueScript.add(QueueResponse(listOf(card(1, "STATE-1"), card(2, "STATE-2")), counts(new = 2)))
-            env.api.queueScript.add(QueueResponse(emptyList(), counts(new = 1)))
+            env.api.queueScript.add(QueueResponse(listOf(card(2, "STATE-2")), counts(new = 1)))
             env.api.answerScript.add(listOf(AnswerResult("u", "applied")))
             vm.begin()
             waitFor { vm.state.value is StudyState.ShowingFront }
@@ -244,7 +244,7 @@ class StudyViewModelTest {
         withVm { vm, env ->
             env.api.startScript.add(StudyStartResponse(counts(new = 2), SyncInfo(true, "ok")))
             env.api.queueScript.add(QueueResponse(listOf(card(1), card(2)), counts(new = 2)))
-            env.api.queueScript.add(QueueResponse(emptyList(), counts(new = 1)))
+            env.api.queueScript.add(QueueResponse(listOf(card(2)), counts(new = 1)))
             env.api.answerScript.add(listOf(AnswerResult("u", "applied")))
             vm.begin()
             waitFor { vm.state.value is StudyState.ShowingFront }
@@ -271,7 +271,7 @@ class StudyViewModelTest {
             env.api.queueScript.add(
                 QueueResponse(listOf(card(1, type = "Paris"), card(2, type = "Berlin")), counts(new = 2)),
             )
-            env.api.queueScript.add(QueueResponse(emptyList(), counts(new = 1)))
+            env.api.queueScript.add(QueueResponse(listOf(card(2, type = "Berlin")), counts(new = 1)))
             env.api.answerScript.add(listOf(AnswerResult("u", "applied")))
             vm.begin()
             waitFor { vm.state.value is StudyState.ShowingFront }

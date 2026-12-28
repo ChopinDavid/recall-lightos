@@ -12,6 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * The observable state of a study session.
@@ -140,14 +142,20 @@ sealed interface TypeAnswerReveal {
  * the JVM with no Android or engine dependencies. [nowMs] and [uuid] are injected
  * to keep every transition deterministic under test.
  *
- * The buffer is topped up eagerly: whenever it drops below [PREFETCH_THRESHOLD]
- * cards a full `queue()` fetch is appended, and that fetch re-queries the engine
- * for whatever is due NOW. There is NO fixed session cap (AnkiDroid's model):
- * grading keeps pulling more due cards until a `queue()` fetch returns ZERO cards
- * — i.e. the engine's queue is genuinely exhausted — and only then is the session
- * [StudyState.Finished]. Cards held back because they are scheduled a few minutes
- * out (intraday learning past the learn-ahead window) are not "done"; they surface
- * in the Finished [Counts] so the UI can say they are due again later today.
+ * The card shown is always the one at the head of the ENGINE's queue, asked for again after
+ * every grade (AnkiDroid's model). rslib only takes an answer for the card at the head of its
+ * queue, and rebuilds that queue on its own terms (a sync, the day rolling over), so cards
+ * held here in advance could fall out of step with it: from then on every grade was rejected
+ * as stale and lost, and the cards came round again.
+ *
+ * There is no fixed session cap: grading keeps asking for the next due card until the engine
+ * has none, and only then is the session [StudyState.Finished]. Cards held back because they
+ * are scheduled a few minutes out (intraday learning past the learn-ahead window) are not
+ * "done"; they surface in the Finished [Counts] so the UI can say they are due again later
+ * today.
+ *
+ * Every action that depends on the card showing holds [turn] from start to end, so a second
+ * tap waits for the first to finish and then finds nothing left to do.
  */
 class StudyMachine(
     private val client: EngineApi,
@@ -158,8 +166,15 @@ class StudyMachine(
     private val _state = MutableStateFlow<StudyState>(StudyState.Loading)
     val state: StateFlow<StudyState> = _state.asStateFlow()
 
-    /** Local buffer of cards not yet answered; the head is the current card. */
-    private val buffer = ArrayDeque<CardPayload>()
+    /**
+     * Held for the whole of each action. Running the machine on a single-lane dispatcher is
+     * not enough: an action suspended in an engine call lets the next one in, and a double
+     * tap on a grade then answered the same card twice and skipped the one after it.
+     */
+    private val turn = Mutex()
+
+    /** The card at the head of the engine's queue as last fetched; null when it had none. */
+    private var head: CardPayload? = null
 
     /** Most recent counts the server reported (via start or a queue fetch). */
     private var counts: Counts = Counts(0, 0, 0)
@@ -223,17 +238,15 @@ class StudyMachine(
 
     /**
      * Begins (or restarts) the session: `studyStart` then the first `queue` fetch.
-     * Idempotent restart semantics — a retry after a mid-session failure clears the
-     * stale [buffer] and any [retainedBack] first, then fetches fresh, so leftover
-     * cards from the prior attempt never stack. [reviewed] is deliberately NOT
+     * Idempotent restart semantics — a retry after a mid-session failure drops any
+     * [retainedBack] first, then fetches fresh. [reviewed] is deliberately NOT
      * reset: applied reviews really happened and persist across a restart.
      *
      * Emits [StudyState.ShowingFront] for the first card, [StudyState.Finished] if
      * none were returned, or [StudyState.Failed] on any bridge error.
      */
-    suspend fun start() {
+    suspend fun start(): Unit = turn.withLock {
         _state.value = StudyState.Loading
-        buffer.clear()
         retainedBack = null
         // A fresh (or retried) session has posted no answers YET, so the UNDO
         // control starts hidden regardless of any stale engine op; the first
@@ -243,10 +256,7 @@ class StudyMachine(
         leech = null
         guard {
             client.studyStart(deckId)
-            val response = client.queue()
-            buffer.addAll(response.cards)
-            counts = response.counts
-            engineHasUndoableOp = response.undoableAnswer
+            fetchHead()
             settleWithToday()
         }
     }
@@ -274,7 +284,7 @@ class StudyMachine(
      * same serial driver lane as grade/undo by the ViewModel, so its state write is ordered
      * against them. A normal card takes no engine call and is unchanged.
      */
-    suspend fun reveal() {
+    suspend fun reveal(): Unit = turn.withLock {
         val current = _state.value
         if (current !is StudyState.ShowingFront) return
         shownAtMs = nowMs()
@@ -308,13 +318,15 @@ class StudyMachine(
     /**
      * Grades the current (revealed) card with [rating], posting an [AnswerIn]
      * whose `states` is echoed byte-identically. On `applied`/`duplicate` the
-     * review counter advances; on `stale`/`gone` the card is dropped without
-     * counting; on `error` the machine keeps the card and reports
+     * review counter advances; on `stale`/`gone` the session moves on without
+     * counting (to the same card again, if the engine still has it at the head of its
+     * queue: an answer that wasn't recorded must not pass for one that was); on `error`
+     * the machine keeps the card and reports
      * [StudyState.Failed]`(retriable = true)` so the grade can be retried.
      *
      * No-op unless we are currently [StudyState.ShowingBack].
      */
-    suspend fun grade(rating: String) {
+    suspend fun grade(rating: String): Unit = turn.withLock {
         // Grade the revealed card, or the one retained from a prior retriable failure.
         val back = _state.value as? StudyState.ShowingBack ?: retainedBack ?: return
         val card = back.card
@@ -342,7 +354,7 @@ class StudyMachine(
                 return@guard
             }
             // Every terminal outcome (applied/duplicate/stale/gone/unknown) clears
-            // the retained card, so a serialized double-tap grade becomes a true
+            // the retained card, so the second tap of a double tap becomes a true
             // no-op instead of re-posting the previous card as a ghost answer.
             retainedBack = null
             // An answer was posted this session: arm the UNDO gate. (The engine
@@ -365,11 +377,14 @@ class StudyMachine(
      * Saves progress mid-session — the same sync (and backup) [finish] runs — without
      * ending it. Used when the app is paused (screen timeout, switching away).
      * Best-effort: a failed sync is ignored, as it is at session start. After a sync
-     * that pulled changes, a card buffered here may have been reviewed or edited on
+     * that pulled changes, the card showing may have been reviewed or edited on
      * desktop, and grading it would be rejected as stale — so when the front is showing,
      * the queue is re-fetched (as after undo) and the session continues from the engine's
      * fresh head card. A revealed back is left alone; its grade, if stale, advances
      * without counting.
+     *
+     * The sync itself runs outside [turn]: it can take as long as the network does, and
+     * coming back to the app meanwhile must not find every button waiting on it here.
      */
     suspend fun checkpoint() {
         val info = try {
@@ -377,13 +392,11 @@ class StudyMachine(
         } catch (_: BridgeError) {
             return
         }
-        if (info.synced && _state.value is StudyState.ShowingFront) {
+        if (!info.synced) return
+        turn.withLock {
+            if (_state.value !is StudyState.ShowingFront) return
             guard {
-                val response = client.queue()
-                buffer.clear()
-                buffer.addAll(response.cards)
-                counts = response.counts
-                engineHasUndoableOp = response.undoableAnswer
+                fetchHead()
                 settleWithToday()
             }
         }
@@ -404,47 +417,24 @@ class StudyMachine(
     }
 
     /**
-     * Drops the answered head card, tops up the buffer when it falls below
-     * [PREFETCH_THRESHOLD], and refreshes [counts] from the engine on EVERY grade
-     * so the study-screen header ticks live instead of freezing at session-start
-     * values until the buffer drains. Then re-derives the visible state.
-     *
-     * Two distinct fetch paths, one of which always runs:
-     *   - Prefetch (buffer below threshold): a full `queue()` whose cards refill
-     *     the buffer AND whose counts refresh the header — unchanged behaviour.
-     *   - Counts-only refresh (buffer still full): a `queue(limit = 1)` from which
-     *     we take ONLY `.counts`; its card(s) are deliberately DISCARDED so they
-     *     never duplicate or reorder the still-buffered cards.
-     *
-     * This mirrors AnkiDroid, which re-queries `getQueuedCards(fetchLimit = 1)`
-     * after every answer to keep its counts current. On-device this is an
-     * in-process JNI call (microseconds), so refreshing every grade is cheap;
-     * `queue(1)` compiles a single card payload we throw away, an acceptable cost
-     * that avoids widening the frozen [EngineApi] contract with a counts-only
-     * method. The card BUFFER cadence is unchanged: we do NOT fetch cards more
-     * often, and [PREFETCH_THRESHOLD] is untouched.
+     * Moves on to whatever is now at the head of the engine's queue, with fresh [counts] so
+     * the study-screen header ticks with every grade.
      */
     private suspend fun advance() {
-        if (buffer.isNotEmpty()) buffer.removeFirst()
-        if (buffer.size < PREFETCH_THRESHOLD) {
-            val response = client.queue()
-            // rslib's queue still starts with the cards we've buffered but not yet
-            // answered, so append only cards we don't already hold. Appending them all
-            // showed those cards twice, and the second grade was rejected as stale and
-            // silently dropped.
-            val held = buffer.mapTo(HashSet()) { it.cardId }
-            buffer.addAll(response.cards.filter { held.add(it.cardId) })
-            counts = response.counts
-            engineHasUndoableOp = response.undoableAnswer
-        } else {
-            // Buffer still full: refresh ONLY the counts (and the undo flag),
-            // discarding fetched cards so they cannot pollute (duplicate/reorder)
-            // the buffer.
-            val response = client.queue(limit = 1)
-            counts = response.counts
-            engineHasUndoableOp = response.undoableAnswer
-        }
+        fetchHead()
         settleWithToday()
+    }
+
+    /**
+     * Asks the engine for the card at the head of its queue, the due counts and the undo
+     * flag. Just the one card, as AnkiDroid does (`getQueuedCards(fetchLimit = 1)`): it is
+     * the only one rslib will take an answer for, and only one card is compiled per grade.
+     */
+    private suspend fun fetchHead() {
+        val response = client.queue(limit = 1)
+        head = response.cards.firstOrNull()
+        counts = response.counts
+        engineHasUndoableOp = response.undoableAnswer
     }
 
     /**
@@ -455,11 +445,6 @@ class StudyMachine(
      * (the correct post-undo order/counts come from the engine, not local
      * bookkeeping) and shows that card on its FRONT.
      *
-     * The buffer is cleared and re-fetched because undo invalidates the buffered
-     * order — the undone card jumps back to the head — so any locally buffered
-     * cards are stale. Clearing + re-fetching is the simplest coherent choice and
-     * keeps this component free of scheduling reasoning.
-     *
      * Multi-step by construction: each call pops one op off the engine's undo
      * stack, and the refreshed [QueueResponse.undoableAnswer] tells the UI whether
      * a further undo remains. A no-op undo ([UndoResult.undone] false — empty
@@ -467,7 +452,7 @@ class StudyMachine(
      * unless we hold a resolved front/back), so a stray tap can never corrupt the
      * session.
      */
-    suspend fun undo() {
+    suspend fun undo(): Unit = turn.withLock {
         // Only undo from a settled review state; never mid-load or mid-failure.
         val current = _state.value
         if (current !is StudyState.ShowingFront && current !is StudyState.ShowingBack) return
@@ -480,33 +465,28 @@ class StudyMachine(
                 return@guard
             }
             // The engine reverted the answer. Its queue order/counts are now the
-            // source of truth: drop the stale buffer and re-fetch from the top.
-            buffer.clear()
+            // source of truth: re-fetch from the top.
             retainedBack = null
             // Undo restores the card (and any leech tag or suspension the answer brought).
             leech = null
-            val response = client.queue()
-            buffer.addAll(response.cards)
-            counts = response.counts
-            engineHasUndoableOp = response.undoableAnswer
+            fetchHead()
             settle()
         }
     }
 
     /**
      * Buries the CURRENT card via rslib's own bury (never local logic): the card leaves
-     * the queue until tomorrow. It advances exactly like a grade — drop the head, re-query
-     * from the engine (the source of truth for the buried card's removal and the fresh
-     * counts) and show the next card's front — but posts NO answer, so the review counter
-     * does not move. The buried card must not reappear from the buffer; [advance]'s
-     * re-query supplies the coherent remaining session. No-op unless a card is showing.
+     * the queue until tomorrow. It advances exactly like a grade — re-query from the engine
+     * (the source of truth for the buried card's removal and the fresh counts) and show the
+     * next card's front — but posts NO answer, so the review counter does not move. No-op
+     * unless a card is showing.
      */
-    suspend fun buryCurrent() {
+    suspend fun buryCurrent(): Unit = turn.withLock {
         val card = currentCard() ?: return
         guard {
             client.buryCard(card.cardId)
             leech = null
-            advanceAfterAction()
+            advance()
         }
     }
 
@@ -516,12 +496,12 @@ class StudyMachine(
      * [buryCurrent] — the engine is the truth for the removal and refreshed counts.
      * No-op unless a card is showing.
      */
-    suspend fun suspendCurrent() {
+    suspend fun suspendCurrent(): Unit = turn.withLock {
         val card = currentCard() ?: return
         guard {
             client.suspendCard(card.cardId)
             leech = null
-            advanceAfterAction()
+            advance()
         }
     }
 
@@ -531,7 +511,7 @@ class StudyMachine(
      * indicator flips — from the engine's returned truth ([currentMarked]) — so no queue
      * re-fetch is needed. No-op unless a card is showing.
      */
-    suspend fun toggleMarkCurrent() {
+    suspend fun toggleMarkCurrent(): Unit = turn.withLock {
         val card = currentCard() ?: return
         guard {
             currentMarked = client.toggleMark(card.noteId)
@@ -550,14 +530,6 @@ class StudyMachine(
     }
 
     /**
-     * Shared advance for bury/suspend: drop the acted-on head card and refresh from the
-     * engine, exactly like a grade's [advance] but WITHOUT counting a review. The buried/
-     * suspended card is gone from the queue, so the re-query returns the coherent remaining
-     * session and the buffer never re-surfaces it.
-     */
-    private suspend fun advanceAfterAction() = advance()
-
-    /**
      * Re-emits the current visible state with the refreshed [currentMarked] flag, keeping
      * the same side (front/back) and every other field — so a mark toggle updates only the
      * indicator and never advances or re-reveals.
@@ -572,7 +544,7 @@ class StudyMachine(
 
     /**
      * Emits [StudyState.ShowingFront] for the head card, or [StudyState.Finished]
-     * when the buffer is exhausted (session complete). Grading resets to the
+     * when the engine had none (session complete). Grading resets to the
      * front of the next card by design.
      */
     private fun settle() {
@@ -580,7 +552,7 @@ class StudyMachine(
         // never leak into this one. Clearing here covers every transition — advance after a
         // grade, undo's re-fetch, bury/suspend — since they all funnel through settle().
         typedAnswer = null
-        val next = buffer.firstOrNull()
+        val next = head
         _state.value = if (next == null) {
             // Empty NOW, but carry the latest counts so the UI can say whether
             // more are due later today. No re-polling: anti-loop behavior intact.
@@ -641,10 +613,5 @@ class StudyMachine(
         } catch (e: Exception) {
             _state.value = StudyState.Failed(FailCause.Engine(e.message), retriable = true)
         }
-    }
-
-    private companion object {
-        /** Refill the buffer once it holds fewer than this many cards. */
-        const val PREFETCH_THRESHOLD = 5
     }
 }
