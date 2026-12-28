@@ -28,6 +28,7 @@ import com.dvdutch.recall.api.UnsupportedNode
 import com.dvdutch.recall.compiler.InlineFlow
 import com.dvdutch.recall.compiler.compileHtml
 import com.google.protobuf.InvalidProtocolBufferException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
 import net.ankiweb.rsdroid.Backend
 import net.ankiweb.rsdroid.exceptions.BackendInvalidInputException
@@ -96,6 +97,14 @@ class LocalEngineApi(
     }
 
     /**
+     * Runs [block] on the engine lane for someone in the middle of studying. A sync that has the
+     * engine gets [SESSION_PATIENCE_MS] to finish, not the 30 s rslib would wait for a server
+     * that has stopped answering.
+     */
+    private suspend fun <T> inSession(block: suspend CoroutineScope.() -> T): T =
+        holder.syncGate.withPatience(SESSION_PATIENCE_MS) { withContext(holder.lane, block) }
+
+    /**
      * Flattens the due deck tree exactly like the bridge's `_flatten`: full `::`
      * names, hiding the unused Default deck (id 1 with no children and zero due
      * counts). Mirrors `anki_bridge.routes.decks`.
@@ -136,7 +145,7 @@ class LocalEngineApi(
      * [CardPayload] (rendered front/back nodes, opaque base64 `states`, next-due
      * labels). Mirrors `anki_bridge.routes.queue`.
      */
-    override suspend fun queue(limit: Int): QueueResponse = withContext(holder.lane) {
+    override suspend fun queue(limit: Int): QueueResponse = inSession {
         val backend = holder.backend()
         val queued = backend.getQueuedCards(limit, false)
         val cards = queued.cardsList.map { entry -> cardPayload(backend, entry) }
@@ -460,7 +469,7 @@ class LocalEngineApi(
      * items after it get no result entry (the caller retries them).
      */
     override suspend fun answer(answers: List<AnswerIn>): List<AnswerResult> =
-        withContext(holder.lane) {
+        inSession {
             val backend = holder.backend()
             val results = mutableListOf<AnswerResult>()
             for (ans in answers) {
@@ -488,18 +497,18 @@ class LocalEngineApi(
      * report whether a FURTHER answer remains undoable, so the caller can keep
      * offering multi-step undo (or hide the control once the answers are exhausted).
      */
-    override suspend fun undo(): UndoResult = withContext(holder.lane) {
+    override suspend fun undo(): UndoResult = inSession {
         val backend = holder.backend()
         // Guard at the engine boundary: only an answer is undoable here. If the top op
         // is not an Answer Card op, do NOT pop the stack — a no-op, not a deck-undo.
         if (!isAnswerUndoable(backend)) {
-            return@withContext UndoResult(undone = false, undoableAnswer = false)
+            return@inSession UndoResult(undone = false, undoableAnswer = false)
         }
         try {
             backend.undo()
         } catch (_: net.ankiweb.rsdroid.BackendException.BackendUndoEmptyException) {
             // Defensive: the stack emptied between the check and the call.
-            return@withContext UndoResult(undone = false, undoableAnswer = false)
+            return@inSession UndoResult(undone = false, undoableAnswer = false)
         }
         UndoResult(undone = true, undoableAnswer = isAnswerUndoable(backend))
     }
@@ -510,7 +519,7 @@ class LocalEngineApi(
      * change is recorded for sync. Confined to [EngineHolder.lane]. The empty noteIds list
      * is deliberate: we bury the single card, not the whole note.
      */
-    override suspend fun buryCard(cardId: Long): Unit = withContext(holder.lane) {
+    override suspend fun buryCard(cardId: Long): Unit = inSession {
         holder.backend().buryOrSuspendCards(
             listOf(cardId),
             emptyList(),
@@ -523,7 +532,7 @@ class LocalEngineApi(
      * AnkiDroid's Suspend Card drives) — the card leaves the queue until it is unsuspended
      * (on desktop) and the change is recorded for sync. Confined to [EngineHolder.lane].
      */
-    override suspend fun suspendCard(cardId: Long): Unit = withContext(holder.lane) {
+    override suspend fun suspendCard(cardId: Long): Unit = inSession {
         holder.backend().buryOrSuspendCards(
             listOf(cardId),
             emptyList(),
@@ -537,7 +546,7 @@ class LocalEngineApi(
      * `getNote`, then `removeNoteTags`/`addNoteTags` for the single note; the change is
      * recorded for sync. Confined to [EngineHolder.lane].
      */
-    override suspend fun toggleMark(noteId: Long): Boolean = withContext(holder.lane) {
+    override suspend fun toggleMark(noteId: Long): Boolean = inSession {
         val backend = holder.backend()
         val wasMarked = isMarked(backend, noteId)
         if (wasMarked) {
@@ -559,7 +568,7 @@ class LocalEngineApi(
         expected: String,
         provided: String,
         ignoreAccents: Boolean,
-    ): String = withContext(holder.lane) {
+    ): String = inSession {
         holder.backend().compareAnswer(expected, provided, !ignoreAccents)
     }
 
@@ -724,7 +733,7 @@ class LocalEngineApi(
      * day rollover included. `days = 1` loads just the last two days of the review log, all
      * today's figures need, so it stays quick however long the collection's history is.
      */
-    override suspend fun todayStats(): TodayStats = withContext(holder.lane) {
+    override suspend fun todayStats(): TodayStats = inSession {
         val graphs = holder.backend().graphs("deck:current", 1)
         val today = graphs.today
         val retention = graphs.trueRetention.today

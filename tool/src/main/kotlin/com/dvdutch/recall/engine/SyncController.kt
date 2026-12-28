@@ -124,8 +124,15 @@ open class SyncController(
      * Logs in (if not already cached) and returns the [SyncAuth]. MUST be called on
      * [EngineHolder.lane]. Mirrors `SyncManager._login`: the auth is memoised so repeated
      * syncs reuse one login.
+     *
+     * Every exchange with the server starts here, and starts with a new connection. rslib keeps
+     * the last one open to use again, for 90 s by a clock that stands still while the phone
+     * sleeps; after hours in a pocket it still picked that one, long dead, and waited 30 s for an
+     * answer. Setting a (blank) custom certificate is rslib's one call that replaces its HTTP
+     * client, connections and all.
      */
     private fun loginOnLane(): SyncAuth {
+        holder.backend().setCustomCertificate("")
         auth?.let { return it }
         val request = SyncLoginRequest.newBuilder()
             .setUsername(config.username)
@@ -157,7 +164,8 @@ open class SyncController(
      *   - nothing answers at the endpoint ([reachable]) → `SyncInfo(false, "sync failed — …")`
      *     with the same [SyncFailure] explanation, without touching the engine;
      *   - any exception            → drop cached auth, `SyncInfo(false, "sync failed — …")`
-     *                                  with a [SyncFailure.syncDetail] explanation;
+     *                                  with a [SyncFailure.syncDetail] explanation; so too when
+     *                                  someone waiting for the engine cuts it short ([SyncGate]);
      *   - FULL_* required          → latch [needsAttention], return the needs-attention detail;
      *   - otherwise                → stamp [lastSync], `SyncInfo(true, "ok")`.
      *
@@ -178,7 +186,7 @@ open class SyncController(
         return withContext(holder.lane) {
             val out = try {
                 if (media) clearEndedMediaSync()
-                holder.backend().syncCollection(loginOnLane(), media).also {
+                holder.syncGate.running { holder.backend().syncCollection(loginOnLane(), media) }.also {
                     // The engine carries on with media in the background once the collection is done.
                     if (media) onMediaSyncStarted()
                 }
