@@ -119,6 +119,34 @@ class SyncInterruptTest {
     }
 
     @Test
+    fun `a deck opens in seconds when the server goes silent, on the cards that are here`() = runBlocking {
+        seedCard()
+        val silent = FakeServer { _, socket -> while (socket.getInputStream().read() >= 0) Unit }
+        val api = LocalEngineApi(EngineHolder, controller(silent.endpoint))
+        val started = System.nanoTime()
+        val session = api.studyStart(1L)
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue(took < 10_000, "the deck took $took ms to open")
+        assertEquals(1, session.counts.new)
+        assertEquals(SyncFailure.CutShort.syncDetail, session.sync.detail)
+        assertEquals(1, api.queue(1).cards.size)
+    }
+
+    @Test
+    fun `a sync left over from before doesn't add to the wait`() = runBlocking {
+        seedCard()
+        val silent = FakeServer { _, socket -> while (socket.getInputStream().read() >= 0) Unit }
+        val sync = controller(silent.endpoint)
+        val leftOver = List(2) { async(Dispatchers.IO) { controller(silent.endpoint).sync(media = false) } }
+        delay(500)
+        val started = System.nanoTime()
+        LocalEngineApi(EngineHolder, sync).studyStart(1L)
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue(took < 10_000, "the deck took $took ms to open behind two stalled syncs")
+        leftOver.forEach { assertFalse(it.await().synced) }
+    }
+
+    @Test
     fun `each sync opens a connection of its own`() = runBlocking {
         // The phone may have slept since the last one, and the connection kept from it be dead.
         val asked = CopyOnWriteArrayList<Int>()

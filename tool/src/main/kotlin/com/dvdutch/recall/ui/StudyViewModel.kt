@@ -156,19 +156,26 @@ class StudyViewModel(
     fun begin() {
         if (machine != null) return
         scope.launch(driver + failOnCrash) {
-            engine.openCollection()
-            val controller = engine.controller().takeIf { it.configured }
-            val api = engine.api(controller)
-            val m = machineFactory(api)
-            machine = m
-            _mediaLoader.value = MediaLoader(engine.storage, downloads = engine.mediaTracker)
-            audioPlayer = audioPlayerFactory()
-            // Mirror the machine's state into our surfaced flow.
-            scope.launch(mainDispatcher) {
-                m.state.collect { _state.value = it }
-            }
-            m.start()
+            // From here to the first card, no sync holds things up for more than a few seconds in
+            // all, neither one left over from the last session nor the one that opens this one.
+            engine.withoutWaitingOnSync { open() }
         }
+    }
+
+    /** Opens the collection and starts the session on it. */
+    private suspend fun open() {
+        engine.openCollection()
+        val controller = engine.controller().takeIf { it.configured }
+        val api = engine.api(controller)
+        val m = machineFactory(api)
+        machine = m
+        _mediaLoader.value = MediaLoader(engine.storage, downloads = engine.mediaTracker)
+        audioPlayer = audioPlayerFactory()
+        // Mirror the machine's state into our surfaced flow.
+        scope.launch(mainDispatcher) {
+            m.state.collect { _state.value = it }
+        }
+        m.start()
     }
 
     fun reveal() {

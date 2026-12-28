@@ -14,6 +14,13 @@ import kotlin.time.TimeSource
 internal const val SESSION_PATIENCE_MS = 1_000L
 
 /**
+ * How long opening a deck, or Home's deck list, waits for a sync before going on without it.
+ * Longer than [SESSION_PATIENCE_MS]: here a sync is worth some waiting, for it may bring reviews
+ * from another device, or be the one taking the last session's to the server.
+ */
+internal const val OPEN_PATIENCE_MS = 5_000L
+
+/**
  * How long a sync can go on before anyone who needs the engine cuts it short at once. In real
  * time, unlike rslib's own timeout, whose clock stands still while the phone sleeps: a sync that
  * was cut off by the phone going to sleep is long past this when it wakes.

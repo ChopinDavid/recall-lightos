@@ -667,10 +667,13 @@ class LocalEngineApi(
      *   - gate AGAIN — the sync itself may have just latched needsAttention on a FULL_*;
      *   - then `setCurrentDeck` + counts, carrying the sync outcome in the response.
      *
+     * The sync gets [OPEN_PATIENCE_MS], along with any that is still running from before. Past
+     * that the session starts on the collection as it is, and a later sync catches up.
+     *
      * With no [sync] configured this degrades to the original stub behaviour: select the
      * deck, report counts, `"sync not configured"`.
      */
-    override suspend fun studyStart(deckId: Long): StudyStartResponse {
+    override suspend fun studyStart(deckId: Long): StudyStartResponse = holder.syncGate.withPatience(OPEN_PATIENCE_MS) {
         val controller = sync
         val syncInfo = if (controller == null) {
             SyncInfo(synced = false, detail = "sync not configured")
@@ -680,7 +683,7 @@ class LocalEngineApi(
             if (controller.needsAttention.value) throw BridgeError.NeedsAttention
             info
         }
-        return withContext(holder.lane) {
+        withContext(holder.lane) {
             val backend = holder.backend()
             backend.setCurrentDeck(deckId)
             val queued = backend.getQueuedCards(1, false)

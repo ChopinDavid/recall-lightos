@@ -95,6 +95,13 @@ open class RecallEngine(
     }
 
     /**
+     * Runs [block], which gets something from the engine for the user to look at, without letting
+     * a sync hold it up for longer than [OPEN_PATIENCE_MS] in all ([SyncGate]).
+     */
+    open suspend fun <T> withoutWaitingOnSync(block: suspend () -> T): T =
+        holder.syncGate.withPatience(OPEN_PATIENCE_MS, block)
+
+    /**
      * Builds a [LocalEngineApi] over the open collection with the given [sync]
      * controller and a best-effort backup folder under storage. Callers must have
      * called [openCollection] first.
