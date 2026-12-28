@@ -266,14 +266,16 @@ private fun LightAnnotatedCopy(
 ) {
     // Fix C: uniform line boxes so a combining accent can't inflate a line's gap.
     val style = cardCopyStyle(LightThemeTokens.typography.copy).scaledBy(scale)
+    // The LP3's font draws a stress mark through its letter; raised, it sits above it.
+    val text = accentsPlaced(annotated, style)
     // propagateMinConstraints: the text keeps the exact width a fillMaxWidth or weight gives
     // this block, so text-align still bites, and wraps its content otherwise, as it did before.
     BoxWithConstraints(modifier, propagateMinConstraints = true) {
         val measurer = rememberTextMeasurer()
         val maxWidth = constraints.maxWidth
-        val fit = remember(annotated, style, maxWidth) { wordFitScale(measurer, annotated, style, maxWidth) }
+        val fit = remember(text, style, maxWidth) { wordFitScale(measurer, text, style, maxWidth) }
         Text(
-            text = annotated,
+            text = text,
             color = LightThemeTokens.colors.content,
             style = style.scaledBy(fit),
             textAlign = align.toTextAlign(),
