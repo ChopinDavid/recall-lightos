@@ -497,7 +497,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.CardBody(
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
-            .padding(horizontal = 1f.gridUnitsAsDp())
+            .scrollInsets(scrollState, start = 1f, end = 1f)
             .onGloballyPositioned { coords ->
                 viewportTopY = coords.positionInWindow().y
                 viewportH = coords.size.height
@@ -723,6 +723,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.FinishedBody(
 ) {
     val lines = FinishedCopy.lines(reviewed, counts)
     // Scrolls if today's figures and a long sync explanation together outgrow the screen.
+    // Not centred (scrollInsets): its lines start where the counts above them do.
     LightScrollView(
         modifier = Modifier
             .weight(1f)

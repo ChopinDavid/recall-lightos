@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -128,11 +129,13 @@ private fun SettingsMain(
         // The rows scroll under the fixed top bar: with the http warning, a status line and
         // the help and Developer rows they run past the bottom of the LP3's screen. The
         // scroll bar's gutter is the trailing inset, as on Home's deck list.
+        val scrollState = rememberScrollState()
         LightScrollView(
+            scrollState = scrollState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(start = 1f.gridUnitsAsDp()),
+                .scrollInsets(scrollState, start = 1f, end = 0f),
         ) {
             SettingRow(
                 label = "Sync endpoint",
