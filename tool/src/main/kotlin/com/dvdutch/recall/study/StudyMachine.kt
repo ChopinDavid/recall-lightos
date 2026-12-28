@@ -164,7 +164,11 @@ class StudyMachine(
     /** Most recent counts the server reported (via start or a queue fetch). */
     private var counts: Counts = Counts(0, 0, 0)
 
-    /** Answers whose result counted (`applied`/`duplicate`) toward review. */
+    /**
+     * Answers whose result counted (`applied`/`duplicate`) toward review, less those undone
+     * since: the done screen shows it above rslib's own count of today's answers, which an
+     * undone answer is gone from.
+     */
     private var reviewed: Int = 0
 
     /** Recorded at reveal (the back's [StudyState.ShowingBack.shownAtMs]). */
@@ -479,6 +483,9 @@ class StudyMachine(
                 settle()
                 return@guard
             }
+            // The answer is no longer in the review log, so it doesn't count here either. The
+            // engine can go on to undo an earlier session's answers, which never did.
+            if (reviewed > 0) reviewed--
             // The engine reverted the answer. Its queue order/counts are now the
             // source of truth: drop the stale buffer and re-fetch from the top.
             buffer.clear()
