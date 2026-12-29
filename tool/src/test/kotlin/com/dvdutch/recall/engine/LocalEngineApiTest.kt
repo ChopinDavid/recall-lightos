@@ -1,6 +1,8 @@
 package com.dvdutch.recall.engine
 
 import anki.notes.Note
+import anki.sync.FullUploadOrDownloadRequest
+import anki.sync.SyncLoginRequest
 import com.dvdutch.recall.api.AnswerIn
 import com.dvdutch.recall.api.AnswerResult
 import com.dvdutch.recall.api.CardPayload
@@ -20,6 +22,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.withContext
 import net.ankiweb.rsdroid.Backend
+import net.ankiweb.rsdroid.BackendFactory
 import net.ankiweb.rsdroid.testing.RustBackendLoader
 import java.nio.file.Files
 import java.util.Base64
@@ -774,6 +777,33 @@ class LocalEngineApiTest {
     }
 
     @Test
+    fun `a session stays on its deck when another is selected under it`() {
+        val studied = seedNote("SessionDeck", "studied 1", "a")
+        seedNote("SessionDeck", "studied 2", "a")
+        val other = seedNote("OtherDeck", "other", "a")
+        val cards = runBlocking { api.studyStart(studied); api.queue(20) }.cards
+        assertEquals(2, cards.size)
+
+        selectDeck(other) // as a sync does, when that's the deck last used on another device
+
+        val after = runBlocking { api.queue(20) }
+        assertEquals(cards.map { it.cardId }, after.cards.map { it.cardId })
+        assertEquals(2, after.counts.new)
+    }
+
+    @Test
+    fun `keeping a session on its deck leaves its answers undoable`() {
+        val deckId = seedNote("SessionUndo", "q", "a")
+        val card = runBlocking { api.studyStart(deckId); api.queue(20) }.cards.single()
+        val good = AnswerIn("session-undo", card.cardId, "good", card.states, 1_000, System.currentTimeMillis())
+        assertEquals("applied", runBlocking { api.answer(listOf(good)) }.single().status)
+
+        assertTrue(runBlocking { api.queue(20) }.undoableAnswer)
+        assertTrue(runBlocking { api.undo() }.undone)
+        assertEquals(card.cardId, runBlocking { api.queue(20) }.cards.single().cardId)
+    }
+
+    @Test
     fun `studyFinish reports sync not configured`() {
         val resp = runBlocking { api.studyFinish() }
         assertEquals(false, resp.synced)
@@ -817,6 +847,44 @@ class LocalEngineApiTest {
         val resp = runBlocking { syncApi.studyStart(deckId) }
         assertTrue(resp.sync.synced, "study-start sync must succeed, got: ${resp.sync.detail}")
         assertTrue(resp.counts.new >= 1, "the seeded new card must appear in counts")
+    }
+
+    @Test
+    fun `a sync from a device on another deck doesn't move the session live`() {
+        val controller = SyncController(requireServer().config(), EngineHolder)
+        val syncApi = LocalEngineApi(EngineHolder, controller)
+        val studied = seedNote("Studied", "studied", "a")
+        val other = seedNote("Other", "other", "a")
+        runBlocking { controller.fullSync(upload = true) }
+        val card = runBlocking { syncApi.studyStart(studied); syncApi.queue(20) }.cards.single()
+
+        onOtherDevice { it.setCurrentDeck(other) }
+        // The sync a pause runs in the middle of a session.
+        assertTrue(runBlocking { syncApi.studyFinish() }.synced)
+
+        assertEquals(other, onEngine { it.getCurrentDeck().id }, "the sync should have brought the other deck")
+        assertEquals(card.cardId, runBlocking { syncApi.queue(20) }.cards.single().cardId)
+    }
+
+    /** Runs [change] on another device's copy of the server's collection, and syncs it back. */
+    private fun onOtherDevice(change: (Backend) -> Unit) {
+        val server = requireServer()
+        val device = BackendFactory.getBackend()
+        device.openCollection(tmpDir.resolve("other-device.anki2").toString())
+        try {
+            val auth = device.syncLogin(
+                SyncLoginRequest.newBuilder()
+                    .setUsername(SYNC_USER).setPassword(SYNC_PW).setEndpoint(server.endpoint).build(),
+            )
+            device.fullUploadOrDownload(
+                FullUploadOrDownloadRequest.newBuilder().setAuth(auth).setUpload(false).build(),
+            )
+            change(device)
+            device.syncCollection(auth, false)
+        } finally {
+            device.closeCollection(false)
+            device.close()
+        }
     }
 
     @Test
