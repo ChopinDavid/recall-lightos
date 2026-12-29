@@ -19,9 +19,19 @@ Recall lives in `tool/`; everything else in this repository is the [light-sdk](h
 
 Without the release keystore (see the top of `tool/build.gradle.kts`), `assembleRelease` falls back to debug signing. That's fine for checking that R8 is happy; Light signs the builds it makes.
 
+### What runs when
+
+| When | What |
+|---|---|
+| A PR into `main` ([`pr-check.yml`](../.github/workflows/pr-check.yml)) | `./gradlew check` on the PR merged with `main`: every module's unit tests, debug and release, including the live sync tests below, and Android lint. Alongside it, the minified release build. |
+| A push to `main` ([`ci.yml`](../.github/workflows/ci.yml)) | Recall's unit tests with coverage, and a debug build. Coverage goes to [Codecov](https://codecov.io/gh/ChopinDavid/recall-lightos) for information; it never fails a build. |
+| By hand, before a release | [`scripts/recall-check.sh`](#end-to-end-check-and-sandbox-macos), which drives the app on the emulator. |
+
+No automated check looks at how the screens are laid out, or runs on LightOS itself: its keyboard app, its font, push notifications and special permissions. After changing any of that, look at it on the emulator or a phone.
+
 ### Live sync tests
 
-`LocalEngineApiTest`, `PeriodicSyncTest` and `SyncControllerTest` include tests that drive rslib's real sync client against a throwaway Anki sync server (`ThrowawaySyncServer`). They skip unless `RECALL_SYNC_TEST_PYTHON` points at a Python with the `anki` package:
+`LocalEngineApiTest`, `PeriodicSyncTest` and `SyncControllerTest` include tests that drive rslib's real sync client against a throwaway Anki sync server (`ThrowawaySyncServer`). They skip unless `RECALL_SYNC_TEST_PYTHON` points at a Python with the `anki` package. The PR check sets that up, and fails if any of Recall's tests skip. To run them yourself:
 
 ```
 python3 -m venv ~/.cache/recall-check/anki-25.9.2
@@ -83,12 +93,13 @@ git remote add upstream https://github.com/lightphone/light-sdk.git   # once
 git fetch upstream && git merge upstream/main
 ```
 
-Upstream's `tool/` is its sample tool. On conflicts, keep Recall's side of `tool/build.gradle.kts`, `tool/lighttool.toml` and `README.md` (the sample's build script, with its `uploadTool` task, doesn't belong in Recall's), and don't let sample files land under `tool/src/main`: anything there ships in Recall, and Light asks tools not to use its `com.thelightphone` package prefix. Upstream's release automation (`.github/workflows/release.yml`, `release-preview.yml`, `.github/scripts/` and the "Release script tests" step in `pr-check.yml`) releases the SDK itself, so if a merge brings it back, delete it again.
+Upstream's `tool/` is its sample tool. On conflicts, keep Recall's side of `tool/build.gradle.kts`, `tool/lighttool.toml` and `README.md` (the sample's build script, with its `uploadTool` task, doesn't belong in Recall's), and don't let sample files land under `tool/src/main`: anything there ships in Recall, and Light asks tools not to use its `com.thelightphone` package prefix. Upstream's release automation (`.github/workflows/release.yml`, `release-preview.yml`, `.github/scripts/` and the "Release script tests" step in `pr-check.yml`) releases the SDK itself, so if a merge brings it back, delete it again. The same goes for the "Releases" section of `CONTRIBUTING.md`, which describes it.
 
 Light's build server reads `sdkVersion` in `gradle.properties` plus `tool/lighttool.toml`, `tool/build.gradle.kts` and `tool/src/main/` ([required files](repo/README.md#required-files)), so the merge is what moves Recall to the new SDK. Land it on `main` with a merge commit or a fast-forward: squash or rebase merging drops upstream's history, and the next SDK merge then conflicts everywhere.
 
 ## Releasing
 
 1. Bump `versionCode` and `versionName` in `tool/lighttool.toml`. Light's dashboard only accepts a `versionCode` higher than the last version listed there.
-2. Merge to `main`, tag that commit `vX.Y.Z` and push the tag.
-3. On [Light's dashboard](https://dashboard.thelightphone.com/), open the tool's page, choose **Submit build**, and enter the tag as the git ref with a short changelog. Light builds `:tool:assembleRelease` from that commit against its own copy of the SDK and signs the APK; `scripts/recall-check.sh` ends with the same build ([submitting your tool](https://github.com/lightphone/light-sdk#submitting-your-tool)).
+2. Run `bash scripts/recall-check.sh`: nothing else checks the app on the emulator.
+3. Merge to `main`, tag that commit `vX.Y.Z` and push the tag.
+4. On [Light's dashboard](https://dashboard.thelightphone.com/), open the tool's page, choose **Submit build**, and enter the tag as the git ref with a short changelog. Light builds `:tool:assembleRelease` from that commit against its own copy of the SDK and signs the APK; `scripts/recall-check.sh` ends with the same build ([submitting your tool](https://github.com/lightphone/light-sdk#submitting-your-tool)).
