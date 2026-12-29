@@ -65,6 +65,17 @@ jobs:
             echo "$variant: $(cat "$variant"/*.xml | grep -c '<testcase') tests, none skipped"
           done
 
+      - name: Upload test report (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: |
+            **/build/reports/tests/**
+            **/build/test-results/**/*.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
   release-build:
     name: Release build
     runs-on: ubuntu-latest
