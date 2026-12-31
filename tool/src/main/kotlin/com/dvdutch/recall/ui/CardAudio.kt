@@ -4,11 +4,9 @@ import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.UnsupportedNode
 
 /**
- * The ordered `[sound:]` media filenames that should be playing for the side of
- * [card] currently on screen: the front's audio while the question is shown, the
- * back's audio once it's revealed. This is the single source of truth for both
- * auto-play (which list to hand [com.dvdutch.recall.audio.CardAudioPlayer.play])
- * and the replay affordance (which list a tap replays), so the two never diverge.
+ * The ordered `[sound:]` media filenames to play when the side of [card] currently on
+ * screen appears: the question's, then, once it's revealed, the ones the answer adds. As in
+ * Anki, a question repeated on the back by `{{FrontSide}}` isn't played again.
  *
  * Pure and Compose-free so the front/back selection is unit-testable without the
  * Android runtime or a live study session.
@@ -17,17 +15,16 @@ fun activeSideAudio(card: CardPayload, showBack: Boolean): List<String> =
     if (showBack) card.backAudio else card.frontAudio
 
 /**
- * True when the side of [card] currently on screen has at least one playable audio
- * file — i.e. the replay affordance should be offered. TTS-only sides carry no
- * `[sound:]` filenames (Task 1 skipped TTS tags), so they read as "no audio" here;
- * that limitation is intentional and noted in the task report.
+ * The sounds that can be replayed on the side of [card] currently on screen, in the order its
+ * glyphs' tracks count them. The back can repeat the question, so there they're the question's
+ * and then the answer's own.
  */
-fun sideHasAudio(card: CardPayload, showBack: Boolean): Boolean =
-    activeSideAudio(card, showBack).isNotEmpty()
+fun replayableAudio(card: CardPayload, showBack: Boolean): List<String> =
+    if (showBack) card.frontAudio + card.backAudio else card.frontAudio
 
 /**
  * The single-element play list for the inline replay glyph at track [track] within
- * [sideAudio] (the side's ordered `[sound:]` list). Returns exactly that one track's
+ * [sideAudio] (see [replayableAudio]). Returns exactly that one track's
  * filename so a tap plays THAT sound only — a word-audio glyph plays the word file, a
  * sentence-audio glyph the sentence file. An out-of-range index yields an empty list (a
  * safe no-op), so a defensive/positionless marker can never crash the tap. Pure and

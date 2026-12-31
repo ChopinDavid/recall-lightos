@@ -11,8 +11,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Unit tests for [activeSideAudio] / [sideHasAudio] — the pure front/back audio
- * selection that both auto-play and the replay affordance key off. Compose-free.
+ * Unit tests for [activeSideAudio] / [replayableAudio] — the pure front/back audio
+ * selection that auto-play and the replay glyphs key off. Compose-free.
  */
 class CardAudioTest {
 
@@ -40,17 +40,10 @@ class CardAudioTest {
     }
 
     @Test
-    fun `has-audio is true only when the active side has files`() {
-        val frontOnly = card(front = listOf("q.mp3"), back = emptyList())
-        assertTrue(sideHasAudio(frontOnly, showBack = false))
-        assertFalse(sideHasAudio(frontOnly, showBack = true))
-    }
-
-    @Test
-    fun `a side with no audio has no replay`() {
-        val silent = card(front = emptyList(), back = emptyList())
-        assertFalse(sideHasAudio(silent, showBack = false))
-        assertFalse(sideHasAudio(silent, showBack = true))
+    fun `the back replays the question's sounds and then its own`() {
+        val c = card(front = listOf("q.mp3"), back = listOf("a1.mp3", "a2.mp3"))
+        assertEquals(listOf("q.mp3"), replayableAudio(c, showBack = false))
+        assertEquals(listOf("q.mp3", "a1.mp3", "a2.mp3"), replayableAudio(c, showBack = true))
     }
 
     @Test

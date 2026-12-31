@@ -206,26 +206,30 @@ class LocalEngineApi(
         // replacement node empty, so we must inject the rendered front into the back
         // (mirrors TemplateManager.applyCustomFilters(anodes, frontSide = qout.text)).
         // Without this the whole front line vanishes from the revealed answer.
+        // Like Anki, inject it with its sounds already taken out and marked as the
+        // question's, so they aren't counted as the answer's and played again on reveal.
         val frontHtml = assembleCardSide(rendered.questionNodesList)
+        val question = backend.extractAvTags(frontHtml, true)
+        val frontAudio = soundFilenames(question.avTagsList)
         // Detect the type-answer marker on the QUESTION side (rslib emits a literal
         // [[type:Field]] there). If present, resolve the expected answer from the
         // referenced note field, HTML/media-stripped; the marker itself is stripped from
         // both sides by compileSide so it never renders as garbage text. Normal cards have
         // no marker, so typeAnswer stays null and the card behaves exactly as before.
         val typeAnswer = TypeAnswerMarker.find(frontHtml)
-        val front = compileSide(backend, frontHtml, "front", css, isQuestion = true, tags = noteTags)
-        val backHtml = assembleCardSide(rendered.answerNodesList, frontSide = frontHtml)
-        val back = compileSide(backend, backHtml, "back", css, isQuestion = false, tags = noteTags)
+        val front = compileSide(question.text, "front", css, noteTags)
+        val answer = backend.extractAvTags(assembleCardSide(rendered.answerNodesList, frontSide = question.text), false)
+        val back = compileSide(answerTracksAfter(frontAudio.size, answer.text), "back", css, noteTags)
         val labels = backend.describeNextStates(entry.states)
         return CardPayload(
             cardId = card.id,
             noteId = card.noteId,
-            front = front.nodes,
-            back = back.nodes,
+            front = front,
+            back = back,
             states = Base64.getEncoder().encodeToString(entry.states.toByteArray()),
             nextDueLabels = LABEL_KEYS.zip(labels).toMap(),
-            frontAudio = front.audio,
-            backAudio = back.audio,
+            frontAudio = frontAudio,
+            backAudio = soundFilenames(answer.avTagsList),
             marked = isMarked(backend, card.noteId),
             typeAnswerExpected = typeAnswer?.let {
                 expectedAnswer(backend, card.noteId, it.field, it.cloze, card.templateIdx)
@@ -384,68 +388,45 @@ class LocalEngineApi(
     private fun compileField(html: String, side: String, css: String): List<RenderNode> =
         if (html.isBlank()) emptyList() else InlineFlow.apply(compileHtml(html, side, css))
 
-    /** One compiled card side: its render nodes plus the ordered audio filenames. */
-    private data class CompiledSide(val nodes: List<RenderNode>, val audio: List<String>)
-
     /**
-     * Compiles one card side to render nodes AND extracts its ordered `[sound:]`
-     * media filenames. Mirrors the bridge's `anki_bridge.rendering.compile_side` for
-     * the text path, extended with the filename list for on-device playback.
+     * Compiles one card side to render nodes. Mirrors the bridge's
+     * `anki_bridge.rendering.compile_side` for the text path.
      *
-     * Two backend calls, by design, because they serve different needs:
-     *   - `stripAvTags(html)` produces the MARKER-FREE text to compile. This is the
-     *     direct analogue of pylib's `strip_av_refs`: `[sound:x]` references must
-     *     never reach the phone as literal text.
-     *   - `extractAvTags(html, isQuestion).avTagsList` yields the ordered filenames
-     *     ([soundFilenames]) that populate `front_audio`/`back_audio`.
-     *
-     * Inline per-sound replay (AnkiDroid parity): rather than `stripAvTags` (which
-     * removes every `[sound:x]` reference and loses its position), we compile the
-     * `extractAvTags(...).text` — which rewrites each reference IN PLACE into an
-     * `[anki:play:q|a:N]` marker at its authored spot. [compileHtml] turns each marker
-     * into an inline audio run (a [com.dvdutch.recall.api.TextRun] carrying track index
-     * N) so the UI can draw a tappable speaker glyph AT that position and play exactly
-     * that track. The marker text never leaks: the compiler consumes it.
-     *
-     * `.avTagsList` still yields the ordered filenames ([soundFilenames]) that populate
-     * `front_audio`/`back_audio` — the index → filename map a track N resolves through.
-     * Both are backend calls and MUST run on [EngineHolder.lane].
+     * [text] is `extractAvTags(...).text`, which rewrites each `[sound:x]` reference IN PLACE
+     * into an `[anki:play:q|a:N]` marker at its authored spot. [compileHtml] turns each marker
+     * into an inline audio run (a [com.dvdutch.recall.api.TextRun] carrying track index N) so
+     * the UI can draw a tappable speaker glyph AT that position and play exactly that track
+     * (AnkiDroid parity). The marker text never leaks: the compiler consumes it.
      *
      * Aggregate fallback: an `unsupported/audio` node (the old bottom "REPLAY AUDIO"
-     * signal) is appended ONLY when some av tag did NOT land an inline position —
-     * defensive, since with `.text` every marker is inline. When every tag is positioned
-     * inline (the norm) no aggregate node is emitted, so StudyScreen drops the bottom row.
+     * signal) is appended ONLY when some marker did NOT land an inline position, e.g. in a
+     * hidden element. When every marker is positioned inline (the norm) no aggregate node is
+     * emitted, so StudyScreen drops the bottom row.
      */
     private fun compileSide(
-        backend: Backend,
-        html: String,
+        text: String,
         side: String,
         css: String,
-        isQuestion: Boolean,
         tags: List<String> = emptyList(),
-    ): CompiledSide {
+    ): List<RenderNode> {
         // Strip any [[type:Field]] marker BEFORE compiling so it never renders as garbage
         // text (the expected answer is resolved separately in cardPayload). Marker-free
         // HTML is unaffected. This is engine-level pre-processing; the parity compiler is
         // untouched. Cloze type markers ([[type:cloze:Field]]) are stripped the same way —
         // v1 offers no cloze type-answer affordance (documented out of scope).
-        val markerFree = TypeAnswerMarker.strip(html)
-        val audio = soundFilenames(backend.extractAvTags(markerFree, isQuestion).avTagsList)
-        // Compile the MARKER-BEARING text (positions each [anki:play] inline), not the
-        // stripped text — so the speaker glyphs land at their template spots.
-        val markerText = backend.extractAvTags(markerFree, isQuestion).text
+        val markerFree = TypeAnswerMarker.strip(text)
         // InlineFlow lays the parity-governed nodes out as lines: inline clozes rejoin
         // their sentence, and whitespace is trimmed the way a browser would.
-        val nodes = InlineFlow.apply(compileHtml(markerText, side, css, tags)).toMutableList()
+        val nodes = InlineFlow.apply(compileHtml(markerFree, side, css, tags)).toMutableList()
         // Which track indices actually got an inline home — recursively, since an audio run
         // can live inside a RowNode cell (the RC5000 header flex-row places the word audio
         // there). Scanning only the top level would miss those and wrongly flag them positionless.
         val positioned = positionedAudioTracks(nodes)
-        // Defensive: if any av tag is positionless, keep the aggregate bottom row for the side.
-        if (audio.indices.any { it !in positioned }) {
+        // Defensive: if any sound is positionless, keep the aggregate bottom row for the side.
+        if (playMarkerTracks(markerFree).any { it !in positioned }) {
             nodes.add(UnsupportedNode("audio"))
         }
-        return CompiledSide(nodes, audio)
+        return nodes
     }
 
     /**
