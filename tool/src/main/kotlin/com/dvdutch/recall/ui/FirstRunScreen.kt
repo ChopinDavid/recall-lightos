@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -120,10 +121,12 @@ private fun IntroBody(
     // long endpoint value plus the http warning plus a download-failure line the
     // fixed column could push it off a 1080px screen. On a browserless phone an
     // unreachable help row is the same as no help at all.
+    val scrollState = rememberScrollState()
     LightScrollView(
+        scrollState = scrollState,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 1f.gridUnitsAsDp()),
+            .scrollInsets(scrollState, start = 1f, end = 1f),
     ) {
         LightText(
             text = "Recall studies your Anki cards on this phone. Enter your sync " +

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -67,11 +68,13 @@ class SyncSetupScreen(sealedActivity: SealedLightActivity) :
                     modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                 )
 
+                val scrollState = rememberScrollState()
                 LightScrollView(
+                    scrollState = scrollState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 1f.gridUnitsAsDp()),
+                        .scrollInsets(scrollState, start = 1f, end = 1f),
                 ) {
                     // 1. WHY SELF-HOSTED — first, and never leading with a limitation.
                     SectionHeading(SyncSetupMessages.WHY_HEADING)
