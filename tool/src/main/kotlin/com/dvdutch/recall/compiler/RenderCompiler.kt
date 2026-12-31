@@ -103,7 +103,15 @@ private val STYLE_TAGS = mapOf(
 private class Run(val s: String, val styles: Set<String>, val audioTrack: Int? = null, val marker: Boolean = false)
 
 // An enclosing <ul>/<ol>: the marker style its items get, and the next item's ordinal.
-private class ListFrame(val type: ListStyleType, var next: Int)
+private class ListFrame(val type: ListStyleType, var next: Int) {
+    /**
+     * Whether the list has markers. Its items' text then starts right beside them, whatever
+     * alignment surrounds the list: centred, as most decks centre the whole card, each line
+     * would start somewhere else, away from a marker column that stays put. An alignment set on
+     * the list or inside it still counts, and an unmarked list is aligned like any other text.
+     */
+    val marked: Boolean get() = type != ListStyleType.NONE
+}
 
 /**
  * Matches the backend's inline play markers `[anki:play:q:N]` / `[anki:play:a:N]`
@@ -438,16 +446,25 @@ private fun walk(
     val chainClasses = classes + ancestorClasses
     val scale = sheets.fontSize.scaleForClasses(chainClasses, sheets.cardBasePx)
 
+    // The list this element opens, if it is one. A marked list doesn't take the alignment around
+    // it ([ListFrame.marked]).
+    val list = if (tag == "ul" || tag == "ol") {
+        listFrame(el, tag, classes, elId, sheets.listStyle, depth = ctx.listDepthBase + ctx.lists.size + 1)
+    } else {
+        null
+    }
+
     // Feature 2 / Fix B: this element's effective PLACEMENT alignment. An
     // inline-block's own text-align governs only its internal content, NOT its
     // placement — placement follows the parent (CSS shrink-to-fit + inline
     // centering). So for an inline-block we ignore its own text-align and keep the
     // inherited placement; otherwise the element's own text-align (inline style
     // wins over class CSS) applies, else inherit the enclosing block's alignment.
+    val aroundAlign = if (list?.marked == true) BlockAlign.START else inheritedAlign
     val elAlign = if (isInlineBlock(el, layout, classes)) {
-        inheritedAlign
+        aroundAlign
     } else {
-        inlineTextAlign(el) ?: layout.alignForClasses(classes) ?: inheritedAlign
+        inlineTextAlign(el) ?: layout.alignForClasses(classes) ?: aroundAlign
     }
 
     if (tag in UNSUPPORTED) {
@@ -568,13 +585,12 @@ private fun walk(
     if (tag == "pre") childStyles = childStyles + "pre"
     if (tag in HEADING_SCALE || tag == "th") childStyles = childStyles + "b"
     val isBlock = tag in BLOCK
-    val isList = tag == "ul" || tag == "ol"
     val outerScale = ctx.scale
     if (isBlock) {
         // A block opening right after an <li>'s marker (`<li><div>text</div></li>`) keeps
         // the marker pending, so it heads the block's first line instead of its own — except
         // a nested list, which always starts below its item's (then bare) marker.
-        ctx.flushText(unlessOnlyMarker = !isList)
+        ctx.flushText(unlessOnlyMarker = list == null)
         ctx.align = elAlign
         ctx.marginTop = marginTop
         ctx.marginBottom = marginBottom
@@ -582,10 +598,7 @@ private fun walk(
         // A heading's default size applies unless the card CSS sizes it by CLASS
         // (CssFontSize reads class selectors only; a bare `h2 { font-size }` rule is not seen).
         if (scale == 1f) HEADING_SCALE[tag]?.let { ctx.scale = it }
-        if (isList) {
-            val depth = ctx.listDepthBase + ctx.lists.size + 1
-            ctx.lists.addLast(listFrame(el, tag, classes, elId, sheets.listStyle, depth))
-        }
+        if (list != null) ctx.lists.addLast(list)
         if (tag == "li") ctx.addMarker(itemMarker(el, ctx, classes, elId, sheets.listStyle))
         if (tag == "tr" || tag == "table") ctx.cellsInRow = 0
     }
@@ -603,7 +616,7 @@ private fun walk(
 
     if (isBlock) {
         ctx.flushText()
-        if (isList) ctx.lists.removeLast()
+        if (list != null) ctx.lists.removeLast()
         ctx.align = inheritedAlign
         ctx.marginTop = 0f
         ctx.marginBottom = 0f

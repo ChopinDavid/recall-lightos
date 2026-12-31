@@ -1,5 +1,7 @@
 package com.dvdutch.recall.compiler
 
+import com.dvdutch.recall.api.BlockAlign
+import com.dvdutch.recall.api.DetailsNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
 import kotlin.test.Test
@@ -116,5 +118,43 @@ class ListMarkerTest {
     fun `parity serialization sees the marker as part of the item text`() {
         val json = nodesToJson(compileHtml("<ul><li>one</li></ul>", "front")).toString()
         assertEquals("""[{"t":"text","runs":[{"s":"• one"}]}]""", json)
+    }
+
+    private val centred = ".card { text-align: center }"
+
+    @Test
+    fun `a list on a centred card starts every line beside its marker`() {
+        val nodes = layout("<div class='card'>word<ul><li>short</li><li>a longer item<ol><li>nested</li></ol></li></ul>after</div>", centred)
+        assertEquals(listOf("word", "• short", "• a longer item", "1. nested", "after"), nodes.map(::text))
+        assertEquals(
+            listOf(BlockAlign.CENTER, BlockAlign.START, BlockAlign.START, BlockAlign.START, BlockAlign.CENTER),
+            nodes.map { it.align },
+        )
+    }
+
+    @Test
+    fun `a list in an etymology section on a centred card starts beside its markers`() {
+        val html = "<div class='card'><details><summary>Etymology</summary><ul><li class='h'>этот</li><li>this one</li></ul></details></div>"
+        val details = InlineFlow.apply(compileHtml(html, "back", "$centred li.h { list-style-type: none }")).single() as DetailsNode
+        assertEquals(BlockAlign.CENTER, details.align, "the section's own line is centred as before")
+        // The unmarked head word too: it belongs to the same list.
+        assertEquals(listOf(BlockAlign.START, BlockAlign.START), details.body.map { (it as TextNode).align })
+    }
+
+    @Test
+    fun `an alignment set on the list or in it is kept`() {
+        val css = "$centred .r { text-align: right }"
+        assertEquals(BlockAlign.CENTER, layout("<ul style='text-align: center'><li>a</li></ul>", css).single().align)
+        assertEquals(BlockAlign.END, layout("<div class='card'><ul class='r'><li>a</li></ul></div>", css).single().align)
+        assertEquals(
+            listOf(BlockAlign.END, BlockAlign.START),
+            layout("<div class='card'><ul><li class='r'>a</li><li>b</li></ul></div>", css).map { it.align },
+        )
+    }
+
+    @Test
+    fun `a list without markers is aligned like the text around it`() {
+        val css = "$centred ul { list-style: none }"
+        assertEquals(BlockAlign.CENTER, layout("<div class='card'><ul><li>a</li></ul></div>", css).single().align)
     }
 }
