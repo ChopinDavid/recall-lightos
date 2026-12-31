@@ -24,8 +24,9 @@ import kotlin.io.path.deleteRecursively
  * entrypoint — so we shell out to that venv's python.
  *
  * The venv path is machine-specific, so [start] gates on it with a JUnit assumption:
- * on a machine without it (CI!) the calling test is SKIPPED, not failed. The suite is
- * green with no external deps; the on-device sync path is validated separately on device.
+ * on a machine without it the calling test is SKIPPED, not failed, so the suite is green
+ * with no external deps. The PR check installs one and fails if anything skipped; the
+ * on-device sync path is validated separately on device.
  */
 class ThrowawaySyncServer private constructor(
     private val process: Process,

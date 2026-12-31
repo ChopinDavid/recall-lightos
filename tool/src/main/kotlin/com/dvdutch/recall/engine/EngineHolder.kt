@@ -35,6 +35,9 @@ import net.ankiweb.rsdroid.BackendFactory
  */
 object EngineHolder {
 
+    /** How often [endMediaSync] looks whether the sync is over. */
+    private const val MEDIA_SYNC_POLL_MS = 10L
+
     /**
      * The serial confinement lane for EVERY engine call in the app. Callers wrap
      * their backend interactions in `withContext(EngineHolder.lane) { ... }` so the
@@ -115,7 +118,23 @@ object EngineHolder {
      */
     fun closeCollection() {
         if (!collectionOpen) return
-        backendInstance?.closeCollection(false)
+        backendInstance?.let {
+            endMediaSync(it)
+            it.closeCollection(false)
+        }
         openCollectionPath = null
+    }
+
+    /**
+     * Stops a background media sync and waits until it's over. Closing the collection does that
+     * too, but misses a sync whose thread has only just started: that thread then finds no
+     * collection and crashes holding rslib's lock, and every later engine call fails.
+     */
+    private fun endMediaSync(backend: Backend) {
+        // Reading the status of a sync that failed or was stopped throws; it's over then too.
+        while (runCatching { backend.mediaSyncStatus().active }.getOrDefault(false)) {
+            backend.abortMediaSync()
+            Thread.sleep(MEDIA_SYNC_POLL_MS)
+        }
     }
 }

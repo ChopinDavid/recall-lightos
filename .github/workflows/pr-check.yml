@@ -1,5 +1,8 @@
 name: PR Check
 
+# Runs on every PR into main, on the PR merged with main (checkout's default for a PR).
+# docs/development.md ("What runs when") says what this covers and what it doesn't.
+
 on:
   pull_request:
     branches: [main]
@@ -19,8 +22,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -36,5 +37,67 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # The live sync tests run against Anki's own sync server, which comes with the anki
+      # package. Its version is the one the app's engine is built from.
+      - name: Install the Anki sync server
+        run: |
+          version=$(sed -nE 's/^ *implementation\("io\.github\.david-allison:anki-android-backend:[^"]*-anki([0-9.]+)"\).*/\1/p' tool/build.gradle.kts)
+          if [ -z "$version" ]; then
+            echo "::error::No anki-android-backend version found in tool/build.gradle.kts"
+            exit 1
+          fi
+          python3 -m venv "$RUNNER_TEMP/anki"
+          "$RUNNER_TEMP/anki/bin/pip" install -q "anki==$version"
+          echo "RECALL_SYNC_TEST_PYTHON=$RUNNER_TEMP/anki/bin/python" >> "$GITHUB_ENV"
+
       - name: Run check
         run: ./gradlew check --stacktrace
+
+      # Without a sync server the live tests skip themselves, which would pass unnoticed.
+      - name: Confirm that none of Recall's tests were skipped
+        run: |
+          cd tool/build/test-results
+          if grep -l '<skipped' */*.xml; then
+            echo "::error::Tests were skipped in the files above"
+            exit 1
+          fi
+          for variant in *; do
+            echo "$variant: $(cat "$variant"/*.xml | grep -c '<testcase') tests, none skipped"
+          done
+
+      - name: Upload test report (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: |
+            **/build/reports/tests/**
+            **/build/test-results/**/*.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release-build:
+    name: Release build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The minified (R8) build that Light ships, signed with a debug key here.
+      - name: Build the release
+        run: ./gradlew :tool:assembleRelease --stacktrace

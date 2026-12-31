@@ -1,24 +1,13 @@
-# CI for this tool (a fork of light-sdk with the app in tool/).
+# On every push to the branches below, and by hand: :tool's JVM unit tests with JaCoCo coverage,
+# uploaded to Codecov, and a debug build. PRs get the full check instead (pr-check.yml);
+# docs/development.md ("What runs when") has the overview.
 #
-# What it does: on every push to `recall` (and on manual dispatch) it runs the
-# :tool JVM unit suite + assembleDebug, generates JaCoCo coverage, and uploads it
-# to Codecov.
+# CODECOV_TOKEN is optional: uploads from a public repo work without one, but it avoids their
+# rate limit. An upload that fails never fails the job.
 #
-# Secrets it uses (all OPTIONAL — the job degrades gracefully if absent):
-#   GH_PACKAGES_USER  + GH_PACKAGES_TOKEN  -> read the lightphone/light-keyboard
-#       GitHub Packages Maven artifact (com.thelightphone.lp3keyboard:ui), the ONE
-#       dependency with no anonymous/Maven-Central path. A classic PAT with the
-#       `read:packages` scope is enough. Without these the build cannot resolve the
-#       keyboard dep, so this workflow SKIPS the build and finishes GREEN as
-#       "setup-pending" with a notice, rather than going red before setup.
-#   CODECOV_TOKEN -> optional; public-repo uploads are tokenless, but a token
-#       avoids Codecov's tokenless rate-limit flakiness. Absent => upload is still
-#       attempted tokenlessly and never fails the job.
-#
-# The anki/rsdroid backend comes from Maven Central (anonymous, no secret), and its
-# -testing artifact bundles librsdroid.so for linux-x86_64, so the JVM tests that
-# drive the real backend run on ubuntu-latest with no emulator. sync-live tests
-# self-skip (assumeTrue) when python-anki isn't present, which it isn't in CI.
+# Anki's backend comes from Maven Central. Its -testing artifact has librsdroid.so for
+# linux-x86_64, so the tests that drive the real backend run here without an emulator. The live
+# sync tests skip here, as there's no Anki sync server; the PR check runs them.
 
 name: CI
 
@@ -27,11 +16,8 @@ on:
     branches: [main, recall]
   workflow_dispatch:
 
-# Least privilege. `packages: read` lets the built-in GITHUB_TOKEN read THIS repo's
-# packages; the cross-org light-keyboard read is done via the PAT env vars, not this.
 permissions:
   contents: read
-  packages: read
 
 # One run per ref; newer pushes cancel older in-flight runs.
 concurrency:
@@ -44,38 +30,19 @@ jobs:
     runs-on: ubuntu-latest # standard runner => free & unlimited for public repos
 
     steps:
-      # Gate: if the GitHub Packages token is absent we can't resolve the keyboard
-      # dep, so there's no point building. Emit setup instructions and mark all
-      # later steps as skipped — the JOB still ends SUCCESSFULLY ("setup-pending"),
-      # so the repo isn't red before David adds the secret.
-      - name: Check for GitHub Packages credentials
-        id: creds
-        run: |
-          if [ -n "${{ secrets.GH_PACKAGES_TOKEN }}" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-            echo "GitHub Packages token present — running full CI."
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=CI setup pending (this run is intentionally a no-op success)::This tool depends on com.thelightphone.lp3keyboard:ui, which lives ONLY in the lightphone/light-keyboard GitHub Packages Maven registry (no anonymous path). To turn CI on (~2 min): 1) create a classic PAT with the 'read:packages' scope on a GitHub account that can read that package (your chopindavid account already can); 2) in this repo go to Settings -> Secrets and variables -> Actions and add two repository secrets: GH_PACKAGES_USER = your GitHub username, GH_PACKAGES_TOKEN = the PAT. Optionally add CODECOV_TOKEN for stable coverage uploads. Push again (or re-run this workflow) and the full build will run."
-          fi
-
       - name: Checkout
-        if: steps.creds.outputs.present == 'true'
         uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        if: steps.creds.outputs.present == 'true'
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17' # matches project jvmTarget=17 and AGP 8.12.3
 
       - name: Set up Android SDK
-        if: steps.creds.outputs.present == 'true'
         uses: android-actions/setup-android@v4
 
       - name: Set up Gradle (with built-in dependency + build caching)
-        if: steps.creds.outputs.present == 'true'
         uses: gradle/actions/setup-gradle@v6
 
       # -Precall.coverage=true turns on the manual JaCoCo path in tool/build.gradle.kts
@@ -83,10 +50,6 @@ jobs:
       # recallCoverageReport dependsOn testDebugUnitTest, so this runs the full unit
       # suite too. Then assembleDebug builds the APK (dev-keystore signed, no secret).
       - name: Run unit tests + coverage + build debug APK
-        if: steps.creds.outputs.present == 'true'
-        env:
-          GH_PACKAGES_USER: ${{ secrets.GH_PACKAGES_USER }}
-          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
         run: >-
           ./gradlew
           :tool:recallCoverageReport
@@ -99,7 +62,6 @@ jobs:
       # CODECOV_TOKEN (if present) is used to dodge tokenless rate limits. Either way
       # fail_ci_if_error=false keeps a coverage-upload hiccup from failing the build.
       - name: Upload coverage to Codecov
-        if: steps.creds.outputs.present == 'true'
         uses: codecov/codecov-action@v7
         with:
           files: tool/build/reports/jacoco/recallCoverageReport/recallCoverageReport.xml
@@ -108,7 +70,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }} # optional; empty => tokenless upload
 
       - name: Upload test report (on failure)
-        if: failure() && steps.creds.outputs.present == 'true'
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: tool-test-report
