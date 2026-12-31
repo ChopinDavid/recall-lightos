@@ -64,10 +64,18 @@ object EngineHolder {
     private var libraryLoaded = false
 
     /** The process-wide backend, created lazily on first [backend] access. */
+    @Volatile
     private var backendInstance: Backend? = null
 
     /** The currently open collection's path, or null when none is open. */
     private var openCollectionPath: String? = null
+
+    /**
+     * What a caller waiting for the [lane] can stop a sync with. The one thing that reaches the
+     * backend off the lane: rslib's abort only signals the exchange it's in, and takes no
+     * collection lock.
+     */
+    val syncGate = SyncGate(abort = { backendInstance?.abortSync() })
 
     /** True while a collection is open. */
     val collectionOpen: Boolean

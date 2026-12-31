@@ -135,9 +135,11 @@ class RecallHomeViewModel(
     fun load() {
         // A fresh load (screen show / retry / return from another screen) clears any stale
         // manual-sync error line — but never interrupts an in-flight manual sync's ghosting.
+        // A deck list already on screen stays there until the new one is in: the sync that ends a
+        // session may still have the engine, and "…" would leave nothing to tap in the meantime.
         _uiState.update {
             val clearedSync = if (it.syncState is SyncState.Failed) SyncState.Idle else it.syncState
-            it.copy(mode = HomeMode.Loading, syncState = clearedSync)
+            it.copy(mode = it.mode as? HomeMode.Loaded ?: HomeMode.Loading, syncState = clearedSync)
         }
         scope.launch(ioDispatcher) {
             if (!engine.storage.collectionExists()) {
@@ -145,25 +147,33 @@ class RecallHomeViewModel(
                 return@launch
             }
             val mode = try {
-                engine.openCollection()
-                val controller = engine.controller()
-                // The open + controller read are not redundant with the durable pref: routing
-                // gates on controller.configured (below) and we need the open collection to read
-                // decks in the non-diverged case anyway. Divergence itself is the durable pref OR
-                // the live flow — the pref catches a divergence latched in a prior session (that
-                // controller instance is long gone), the flow catches one latched this process.
-                val diverged = engine.needsAttention() || controller.needsAttention.value
-                if (HomeMode.attentionRoute(controller.configured, diverged)) {
-                    HomeMode.NeedsAttention
-                } else {
-                    val decks = engine.decks(controller)
-                    lastDecks = decks
-                    HomeMode.Loaded(visibleDeckRows(decks, readExpandedIds()))
-                }
+                // A sync the user asked for isn't cut short just to redraw the list; it brings a
+                // new one itself when it's done.
+                if (_uiState.value.syncState == SyncState.InFlight) openDecks()
+                else engine.withoutWaitingOnSync { openDecks() }
             } catch (t: Throwable) {
                 HomeMode.Error(t.message ?: "couldn't open your collection")
             }
             setMode(mode)
+        }
+    }
+
+    /** Opens the collection and reads its decks, or finds that it needs attention first. */
+    private suspend fun openDecks(): HomeMode {
+        engine.openCollection()
+        val controller = engine.controller()
+        // The open + controller read are not redundant with the durable pref: routing
+        // gates on controller.configured (below) and we need the open collection to read
+        // decks in the non-diverged case anyway. Divergence itself is the durable pref OR
+        // the live flow — the pref catches a divergence latched in a prior session (that
+        // controller instance is long gone), the flow catches one latched this process.
+        val diverged = engine.needsAttention() || controller.needsAttention.value
+        return if (HomeMode.attentionRoute(controller.configured, diverged)) {
+            HomeMode.NeedsAttention
+        } else {
+            val decks = engine.decks(controller)
+            lastDecks = decks
+            HomeMode.Loaded(visibleDeckRows(decks, readExpandedIds()))
         }
     }
 

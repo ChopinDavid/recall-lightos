@@ -273,4 +273,77 @@ class RecallHomeViewModelTest {
         }
         scope.cancel()
     }
+
+    // ---- Coming back to Home while a sync still has the engine --------------------------
+
+    /** An engine whose deck reads wait for [ready], and which notes what may cut a sync short. */
+    private class BusyEngine(
+        dir: java.io.File,
+        ds: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>,
+        controller: FakeSyncController,
+        var current: List<Deck>,
+    ) : FakeEngine(dir, ds, controller = controller) {
+        @Volatile var ready = kotlinx.coroutines.CompletableDeferred(Unit)
+        val impatientLoads = java.util.concurrent.atomic.AtomicInteger()
+
+        override suspend fun decks(sync: com.dvdutch.recall.engine.SyncController?): List<Deck> {
+            ready.await()
+            return current
+        }
+
+        override suspend fun <T> withoutWaitingOnSync(block: suspend () -> T): T {
+            impatientLoads.incrementAndGet()
+            return super.withoutWaitingOnSync(block)
+        }
+    }
+
+    private fun labels(vm: RecallHomeViewModel) = (vm.uiState.value.mode as? HomeMode.Loaded)?.rows?.map { it.label }
+
+    @Test
+    fun `coming back to Home keeps the decks on screen until the new ones are in`() {
+        vm({ dir, ds -> BusyEngine(dir, ds, FakeSyncController(configuredResult = true), listOf(deck(10, "Spanish"))) }) { vm, engine, _ ->
+            engine as BusyEngine
+            vm.load()
+            waitFor(message = { "Loaded" }) { labels(vm) == listOf("Spanish") }
+
+            engine.ready = kotlinx.coroutines.CompletableDeferred()
+            engine.current = listOf(deck(10, "Spanish"), deck(12, "French"))
+            vm.load()
+            assertEquals(listOf("Spanish"), labels(vm), "the list must not give way to an ellipsis")
+
+            engine.ready.complete(Unit)
+            waitFor(message = { "the new decks" }) { labels(vm) == listOf("Spanish", "French") }
+        }
+    }
+
+    @Test
+    fun `with nothing to show yet Home is loading`() {
+        vm({ dir, ds -> BusyEngine(dir, ds, FakeSyncController(configuredResult = true), listOf(deck(10, "Spanish"))) }) { vm, engine, _ ->
+            engine as BusyEngine
+            engine.ready = kotlinx.coroutines.CompletableDeferred()
+            vm.load()
+            assertEquals(HomeMode.Loading, vm.uiState.value.mode)
+            engine.ready.complete(Unit)
+            waitFor(message = { "Loaded" }) { labels(vm) == listOf("Spanish") }
+        }
+    }
+
+    @Test
+    fun `Home doesn't wait out a stalled sync, unless it's the one the user started`() {
+        val controller = FakeSyncController(configuredResult = true)
+        vm({ dir, ds -> BusyEngine(dir, ds, controller, listOf(deck(10, "Spanish"))) }) { vm, engine, _ ->
+            engine as BusyEngine
+            vm.load()
+            waitFor(message = { "Loaded" }) { labels(vm) == listOf("Spanish") }
+            assertEquals(1, engine.impatientLoads.get())
+
+            controller.blockNextSync()
+            vm.sync()
+            waitFor(message = { "in-flight" }) { vm.uiState.value.syncState == SyncState.InFlight }
+            vm.load()
+            assertEquals(1, engine.impatientLoads.get(), "redrawing the list must not cut the user's own sync short")
+            controller.releaseSync()
+            waitFor(message = { "back to idle" }) { vm.uiState.value.syncState == SyncState.Idle }
+        }
+    }
 }

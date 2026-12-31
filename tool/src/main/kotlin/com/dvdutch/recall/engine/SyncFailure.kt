@@ -1,5 +1,6 @@
 package com.dvdutch.recall.engine
 
+import net.ankiweb.rsdroid.exceptions.BackendInterruptedException
 import net.ankiweb.rsdroid.exceptions.BackendNetworkException
 import net.ankiweb.rsdroid.exceptions.BackendSyncException
 import java.net.Inet4Address
@@ -32,6 +33,9 @@ sealed class SyncFailure {
     /** The phone has no network address at all. */
     data object Offline : SyncFailure()
 
+    /** Stopped partway because the engine was needed for studying ([SyncGate]). */
+    data object CutShort : SyncFailure()
+
     /** The server rejected the username or password. */
     data object AuthRejected : SyncFailure()
 
@@ -41,7 +45,7 @@ sealed class SyncFailure {
     /** Whether studying offline and syncing later is the remedy (vs. fixing settings). */
     val retryLater: Boolean
         get() = this is NotOnServerNetwork || this is NoAnswerOnNetwork ||
-            this is ServerUnreachable || this is Offline
+            this is ServerUnreachable || this is Offline || this is CutShort
 
     /** What went wrong and what to try, without a "sync failed" / "download failed" prefix. */
     val reason: String
@@ -56,6 +60,7 @@ sealed class SyncFailure {
                 "couldn't reach your sync server at $server. Check your connection " +
                     "and the server address."
             Offline -> "this phone isn't connected to a network."
+            CutShort -> "your sync server was taking too long to answer. The next sync picks it up."
             AuthRejected -> "username or password not accepted. Check them in settings."
             is Other -> message
         }
@@ -82,6 +87,7 @@ sealed class SyncFailure {
         ): SyncFailure = when (error) {
             is BackendSyncException.BackendSyncAuthFailedException -> AuthRejected
             is BackendNetworkException, is SyncServerUnreachableException -> classifyNetwork(endpoint, networks)
+            is BackendInterruptedException -> CutShort
             else -> Other(error.message?.takeIf { it.isNotBlank() } ?: error.toString())
         }
 
