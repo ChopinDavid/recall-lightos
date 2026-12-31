@@ -38,10 +38,13 @@ import com.dvdutch.recall.api.RuleNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.SyncInfo
 import com.dvdutch.recall.api.TodayStats
+import com.dvdutch.recall.audio.SdkMediaPlayback
 import com.dvdutch.recall.study.FailCause
 import com.dvdutch.recall.study.StudyState
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.audio.DefaultLightAudio
+import com.thelightphone.sdk.audio.LightAudio
 import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
@@ -72,6 +75,8 @@ class StudyScreen(
     private val deckId: Long,
 ) : LightScreen<Unit, StudyViewModel>(sealedActivity) {
 
+    private val audio: LightAudio = DefaultLightAudio(sealedActivity)
+
     override val viewModelClass: Class<StudyViewModel>
         get() = StudyViewModel::class.java
 
@@ -80,6 +85,7 @@ class StudyScreen(
             deckId = deckId,
             filesDir = lightContext.filesDir,
             dataStore = lightContext.dataStore,
+            newPlayback = { SdkMediaPlayback(audio) },
         )
 
     @Composable

@@ -30,7 +30,7 @@ import kotlin.test.assertSame
  * input onto the serial driver lane, and drives audio play/stop around grading. These
  * tests inject a real machine over a scriptable [EngineApi] (so machine calls are asserted
  * by their engine effects) and an observable audio player (so play/stop are asserted
- * without the Android MediaPlayer). All lanes run on [Dispatchers.Unconfined] so each
+ * without the SDK's player). All lanes run on [Dispatchers.Unconfined] so each
  * dispatched body completes inline and the surfaced state settles synchronously.
  */
 class StudyViewModelTest {
@@ -80,19 +80,13 @@ class StudyViewModelTest {
     private fun counts(new: Int = 0) = Counts(new = new, learning = 0, review = 0)
 
     // A recording MediaPlayback factory: every play() builds a player, so counting
-    // setDataSource/stop across the shared factory reveals the queue behaviour.
+    // starts and releases across the shared factory reveals the queue behaviour.
     private class AudioRecorder {
         val starts = mutableListOf<String>()
-        var stops = 0
         var releases = 0
         val factory: () -> MediaPlayback = {
             object : MediaPlayback {
-                var src: String = ""
-                override fun setDataSource(path: String) { src = path }
-                override fun prepare() {}
-                override fun start() { starts.add(src) }
-                override fun setOnCompletion(cb: () -> Unit) {}
-                override fun stop() { stops++ }
+                override fun play(file: File, onEnd: () -> Unit) { starts.add(file.path) }
                 override fun release() { releases++ }
             }
         }
@@ -118,6 +112,7 @@ class StudyViewModelTest {
         deckId = 42L,
         filesDir = env.dir,
         dataStore = ds,
+        newPlayback = env.recorder.factory,
         driver = Dispatchers.Unconfined,
         engine = engine,
         injectedScope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined),
@@ -453,12 +448,12 @@ class StudyViewModelTest {
             waitFor { vm.state.value is StudyState.ShowingFront }
             vm.playAudio(listOf("card1.mp3"))
             waitFor { env.recorder.starts.isNotEmpty() }
-            val stopsBefore = env.recorder.stops
+            val releasesBefore = env.recorder.releases
 
             vm.reveal(); vm.grade("good")
 
-            waitFor(message = { "audio stopped on grade" }) { env.recorder.stops > stopsBefore }
-            assertTrue(env.recorder.stops > stopsBefore)
+            waitFor(message = { "audio stopped on grade" }) { env.recorder.releases > releasesBefore }
+            assertTrue(env.recorder.releases > releasesBefore)
         }
     }
 

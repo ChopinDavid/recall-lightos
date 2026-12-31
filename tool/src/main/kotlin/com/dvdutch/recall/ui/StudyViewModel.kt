@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.viewModelScope
 import com.dvdutch.recall.api.EngineApi
 import com.dvdutch.recall.audio.CardAudioPlayer
+import com.dvdutch.recall.audio.MediaPlayback
 import com.dvdutch.recall.engine.RecallEngine
 import com.dvdutch.recall.engine.heldFor
 import com.dvdutch.recall.study.StudyMachine
@@ -46,6 +47,8 @@ class StudyViewModel(
     private val deckId: Long,
     private val filesDir: File,
     private val dataStore: DataStore<Preferences>,
+    /** Builds a player for one track of card audio, which only the screen's activity can do. */
+    private val newPlayback: () -> MediaPlayback,
     /**
      * The serial confinement lane for every machine call. Defaults to a single-
      * parallelism slice of [Dispatchers.Default] so all machine access is
@@ -55,8 +58,8 @@ class StudyViewModel(
     // Test seams (default-args keep production call sites unchanged). The engine is
     // injectable; [scope]/[mainDispatcher] make the state-mirror coroutine run without
     // an Android Main dispatcher; and the machine/audio factories let a test drive the
-    // real [StudyMachine] over a fake [EngineApi] and observe audio without the Android
-    // MediaPlayer. Defaults reproduce the previous inline construction exactly.
+    // real [StudyMachine] over a fake [EngineApi] and observe audio without the SDK's
+    // player. Defaults reproduce the previous inline construction exactly.
     private val engine: RecallEngine = RecallEngine(filesDir, dataStore),
     // Null in production → resolves to [viewModelScope]; tests pass their own scope.
     injectedScope: CoroutineScope? = null,
@@ -70,7 +73,7 @@ class StudyViewModel(
         )
     },
     private val audioPlayerFactory: () -> CardAudioPlayer = {
-        CardAudioPlayer(resolve = engine.storage::mediaFile)
+        CardAudioPlayer(resolve = engine.storage::mediaFile, factory = newPlayback)
     },
 ) : LightViewModel<Unit>() {
 
@@ -105,8 +108,8 @@ class StudyViewModel(
      * The session's audio player, reading `[sound:]` media straight from the on-device
      * `collection.media` dir (same resolution path as [MediaLoader]). Built in [begin]
      * once the engine's storage is available and released on session teardown. Null
-     * until then, so early play/stop calls are no-ops. Its own single-thread runner keeps
-     * MediaPlayer I/O off both the UI and the machine's [driver] lane.
+     * until then, so early play/stop calls are no-ops. The SDK's player loads and decodes on
+     * threads of its own, off both the UI and the machine's [driver] lane.
      */
     private var audioPlayer: CardAudioPlayer? = null
 
@@ -251,7 +254,7 @@ class StudyViewModel(
         finished = true
         // Release the audio player on the SAME teardown path as the machine finish so
         // leaving the screen (hide / pause / back) never leaves a track playing or a
-        // MediaPlayer un-released.
+        // player un-released.
         audioPlayer?.release()
         val m = machine
         scope.launch(driver + failOnCrash) {

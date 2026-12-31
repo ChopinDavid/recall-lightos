@@ -20,7 +20,7 @@ import java.io.File
  * [RecallEngine] and drives its coroutines through injectable seams (default-args in
  * production); these fakes plug into those seams so the destructive divergence /
  * download / login / deck-load flows are asserted on the JVM with no native backend,
- * no Android runtime and no [android.media.MediaPlayer]. See each *ViewModelTest for use.
+ * no Android runtime and no real audio player. See each *ViewModelTest for use.
  */
 
 /** A temp dir that is fresh per call; caller deletes it recursively when done. */

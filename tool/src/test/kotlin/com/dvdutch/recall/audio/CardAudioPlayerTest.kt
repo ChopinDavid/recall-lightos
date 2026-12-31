@@ -3,20 +3,17 @@ package com.dvdutch.recall.audio
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
  * Unit coverage for the sequential playback queue / state machine in [CardAudioPlayer].
  *
- * The real playback engine ([RealMediaPlayback], wrapping [android.media.MediaPlayer])
- * needs the Android runtime and is emulator-verified in Task 3. Here a [FakeMediaPlayback]
- * stands in: it records the calls it received and fires its completion callback on demand,
- * so the queue's sequential advance ("start the next when the previous completes") is fully
- * asserted without any Android runtime.
+ * The real player ([SdkMediaPlayback]) needs the Android runtime. Here a [FakeMediaPlayback]
+ * stands in: it records the calls it received and ends its track on demand, so the queue's
+ * sequential advance ("start the next when the previous is over") is fully asserted without it.
  *
- * [CardAudioPlayer]'s off-main work is driven by an injected synchronous runner so every
- * `play`/`stop`/`release` runs inline on the test thread — deterministic, no sleeps.
+ * [CardAudioPlayer]'s work is driven by an injected synchronous runner so every
+ * `play`/`stop`/`release` runs inline on the test thread: deterministic, no sleeps.
  */
 class CardAudioPlayerTest {
 
@@ -24,46 +21,33 @@ class CardAudioPlayerTest {
     private val inline: (Runnable) -> Unit = { it.run() }
 
     /**
-     * Records every interaction and exposes [fireCompletion] to simulate a track finishing.
+     * Records every interaction and exposes [fireEnd] to simulate a track being over, or failing.
      * A shared [log] across all instances lets tests assert the global start order.
      */
     private class FakeMediaPlayback(
         private val log: MutableList<String>,
-        /** When true, [prepare] throws like MediaPlayer does for a corrupt or unsupported file. */
-        private val failPrepare: Boolean = false,
+        /** When true, [play] throws, as nothing the SDK's player documents does. */
+        private val failPlay: Boolean = false,
     ) : MediaPlayback {
-        var source: String? = null
-        var prepared = false
-        var started = false
-        var stopped = false
+        var source: File? = null
         var released = false
-        private var onCompletion: (() -> Unit)? = null
+        private var onEnd: (() -> Unit)? = null
 
-        override fun setDataSource(path: String) { source = path }
-        override fun prepare() {
-            if (failPrepare) throw java.io.IOException("Prepare failed.: status=0x1")
-            prepared = true
+        override fun play(file: File, onEnd: () -> Unit) {
+            source = file
+            if (failPlay) throw IllegalStateException("no player")
+            this.onEnd = onEnd
+            log.add("start:${file.name}")
         }
-        override fun start() {
-            started = true
-            log.add("start:${name(source)}")
-        }
-        override fun setOnCompletion(cb: () -> Unit) { onCompletion = cb }
-        override fun stop() {
-            stopped = true
-            log.add("stop:${name(source)}")
-        }
+
         override fun release() {
             released = true
-            log.add("release:${name(source)}")
+            log.add("release:${source?.name}")
         }
 
-        /** The bare filename, for readable log assertions (source is an absolute path). */
-        private fun name(path: String?): String? = path?.let { File(it).name }
-
-        /** Simulate the underlying player reaching the end of the current track. */
-        fun fireCompletion() {
-            onCompletion?.invoke()
+        /** The track played to its end, or turned out not to be playable. */
+        fun fireEnd() {
+            onEnd?.invoke()
         }
     }
 
@@ -99,34 +83,20 @@ class CardAudioPlayerTest {
         assertEquals(listOf("start:a.mp3"), log, "only the first track starts up front")
         assertEquals(1, factory.madeCount, "the next player isn't built until it's needed")
 
-        fakes[0].fireCompletion()
+        fakes[0].fireEnd()
         assertEquals(listOf("start:a.mp3", "release:a.mp3", "start:b.mp3"), log)
 
-        fakes[1].fireCompletion()
+        fakes[1].fireEnd()
         assertEquals(
             listOf("start:a.mp3", "release:a.mp3", "start:b.mp3", "release:b.mp3", "start:c.mp3"),
             log,
         )
 
         // Completing the last track releases it and ends the queue — no new player.
-        fakes[2].fireCompletion()
+        fakes[2].fireEnd()
         assertTrue(fakes[2].released)
         assertEquals(3, factory.madeCount, "no fourth player is created after the list is done")
 
-        cleanup()
-    }
-
-    @Test
-    fun eachTrackIsPreparedBeforeStarting() {
-        val (resolve, cleanup) = resolverFor("a.mp3")
-        val log = mutableListOf<String>()
-        val fake = FakeMediaPlayback(log)
-        val player = CardAudioPlayer(resolve, Factory(listOf(fake)), inline)
-
-        player.play(listOf("a.mp3"))
-        assertTrue(fake.prepared)
-        assertTrue(fake.started)
-        assertEquals("a.mp3", File(fake.source!!).name)
         cleanup()
     }
 
@@ -144,7 +114,7 @@ class CardAudioPlayerTest {
         player.play(listOf("a.mp3", "gap.mp3", "b.mp3"))
         assertEquals(listOf("start:a.mp3"), log)
 
-        fakes[0].fireCompletion()
+        fakes[0].fireEnd()
         // The gap is skipped without building a player for it: only 2 players ever made.
         assertEquals(listOf("start:a.mp3", "release:a.mp3", "start:b.mp3"), log)
         assertEquals(2, factory.madeCount, "no player is built for the unresolved entry")
@@ -203,7 +173,7 @@ class CardAudioPlayerTest {
     // --- restart mid-playback (double-grade race) ----------------------------
 
     @Test
-    fun playAgainMidPlaybackStopsAndReleasesTheOldPlayerBeforeStartingTheNew() {
+    fun playAgainMidPlaybackReleasesTheOldPlayerBeforeStartingTheNew() {
         val (resolve, cleanup) = resolverFor("a.mp3", "b.mp3")
         val log = mutableListOf<String>()
         val old = FakeMediaPlayback(log)
@@ -215,9 +185,8 @@ class CardAudioPlayerTest {
         assertEquals(listOf("start:a.mp3"), log)
 
         player.play(listOf("b.mp3"))
-        // Old must be stopped AND released before the new one starts.
-        assertEquals(listOf("start:a.mp3", "stop:a.mp3", "release:a.mp3", "start:b.mp3"), log)
-        assertTrue(old.stopped && old.released)
+        // Old must be released, which stops it, before the new one starts.
+        assertEquals(listOf("start:a.mp3", "release:a.mp3", "start:b.mp3"), log)
         cleanup()
     }
 
@@ -236,7 +205,7 @@ class CardAudioPlayerTest {
         player.play(listOf("b.mp3"))          // replace with a fresh queue
         val before = log.toList()
 
-        old.fireCompletion() // stale callback fires late
+        old.fireEnd() // stale callback fires late
         assertEquals(before, log, "a stale completion must not touch the current queue")
         cleanup()
     }
@@ -244,7 +213,7 @@ class CardAudioPlayerTest {
     // --- stop / release ------------------------------------------------------
 
     @Test
-    fun stopStopsAndReleasesTheCurrentPlayerAndEndsTheQueue() {
+    fun stopReleasesTheCurrentPlayerAndEndsTheQueue() {
         val (resolve, cleanup) = resolverFor("a.mp3", "b.mp3")
         val log = mutableListOf<String>()
         val a = FakeMediaPlayback(log)
@@ -253,11 +222,11 @@ class CardAudioPlayerTest {
 
         player.play(listOf("a.mp3", "b.mp3"))
         player.stop()
-        assertTrue(a.stopped && a.released)
+        assertTrue(a.released)
 
         // A late completion from the stopped player must not resume the queue.
         val before = log.toList()
-        a.fireCompletion()
+        a.fireEnd()
         assertEquals(before, log)
         assertEquals(1, factory.madeCount, "the queued b.mp3 never starts after stop()")
         cleanup()
@@ -272,8 +241,7 @@ class CardAudioPlayerTest {
 
         player.play(listOf("a.mp3"))
         player.stop()
-        player.stop() // no double stop/release, no crash
-        assertEquals(1, log.count { it == "stop:a.mp3" })
+        player.stop() // no double release, no crash
         assertEquals(1, log.count { it == "release:a.mp3" })
         cleanup()
     }
@@ -295,10 +263,10 @@ class CardAudioPlayerTest {
 
         player.play(listOf("a.mp3", "b.mp3"))
         player.release()
-        assertTrue(a.stopped && a.released)
+        assertTrue(a.released)
 
         val before = log.toList()
-        a.fireCompletion()
+        a.fireEnd()
         assertEquals(before, log, "no callback acts after release()")
         cleanup()
     }
@@ -329,27 +297,46 @@ class CardAudioPlayerTest {
         player.play(listOf("a.mp3"))
         player.release()
         player.play(listOf("b.mp3"))
-        assertTrue(b.started)
-        assertFalse(a.started == b.started && a === b)
+        assertEquals(listOf("start:a.mp3", "release:a.mp3", "start:b.mp3"), log)
         cleanup()
     }
 
     @Test
-    fun `an unplayable track is skipped instead of crashing`() {
-        val log = mutableListOf<String>()
-        val bad = FakeMediaPlayback(log, failPrepare = true)
-        val good = FakeMediaPlayback(log)
+    fun `an unplayable track is skipped`() {
         val (resolve, cleanup) = resolverFor("bad.spx", "good.mp3")
-        try {
-            val player = CardAudioPlayer(resolve, Factory(listOf(bad, good)), inline)
-            player.play(listOf("bad.spx", "good.mp3"))
-            assertTrue(bad.released, "the failed player must be released")
-            assertEquals(listOf("release:bad.spx", "start:good.mp3"), log)
-            // Stopping now stops the good track; the failed one never became current.
-            player.stop()
-            assertEquals("stop:good.mp3", log[2])
-        } finally {
-            cleanup()
-        }
+        val log = mutableListOf<String>()
+        val bad = FakeMediaPlayback(log)
+        val player = CardAudioPlayer(resolve, Factory(listOf(bad, FakeMediaPlayback(log))), inline)
+
+        player.play(listOf("bad.spx", "good.mp3"))
+        bad.fireEnd() // the SDK's player reports an unplayable file once it has tried it
+        assertEquals(listOf("start:bad.spx", "release:bad.spx", "start:good.mp3"), log)
+        cleanup()
+    }
+
+    @Test
+    fun `a player that throws is skipped instead of crashing`() {
+        val (resolve, cleanup) = resolverFor("a.mp3", "b.mp3")
+        val log = mutableListOf<String>()
+        val fakes = listOf(FakeMediaPlayback(log, failPlay = true), FakeMediaPlayback(log))
+        val player = CardAudioPlayer(resolve, Factory(fakes), inline)
+
+        player.play(listOf("a.mp3", "b.mp3"))
+        assertEquals(listOf("release:a.mp3", "start:b.mp3"), log)
+        cleanup()
+    }
+
+    @Test
+    fun `a track that reports its end twice advances the queue once`() {
+        val (resolve, cleanup) = resolverFor("a.mp3", "b.mp3", "c.mp3")
+        val log = mutableListOf<String>()
+        val a = FakeMediaPlayback(log)
+        val player = CardAudioPlayer(resolve, Factory(listOf(a, FakeMediaPlayback(log))), inline)
+
+        player.play(listOf("a.mp3", "b.mp3", "c.mp3"))
+        a.fireEnd()
+        a.fireEnd()
+        assertEquals(listOf("start:a.mp3", "release:a.mp3", "start:b.mp3"), log)
+        cleanup()
     }
 }
