@@ -5,6 +5,10 @@ versionCode = 4
 versionName = "0.1.3"
 permissions = ["android.permission.INTERNET"]
 
+# Fixed when the tool is built: the SDK has no way to change it while Recall runs, so it
+# can't be a setting. Without this, Recall turns whenever the phone does.
+orientation = "portrait"
+
 # cleartext-http: self-hosted Anki sync servers speak plain HTTP by default (a LAN
 # endpoint like http://192.168.x.x:8080), and custom-server sync is this tool's
 # primary sync path, so cleartext must be permitted in every build, including
