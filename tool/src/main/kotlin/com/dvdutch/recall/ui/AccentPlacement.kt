@@ -103,16 +103,19 @@ private val AccentedFont = FontFamily(
 @Composable
 internal fun rememberAccentPlacer(style: TextStyle): (AnnotatedString) -> AnnotatedString {
     val resolver = LocalFontFamilyResolver.current
-    return remember(resolver, style.fontFamily, style.fontWeight) {
-        val scales = AccentScales { family, span ->
-            resolver.resolve(
-                family ?: span.fontFamily ?: style.fontFamily,
-                span.fontWeight ?: style.fontWeight ?: FontWeight.Normal,
-                span.fontStyle ?: FontStyle.Normal,
-            ).value as? Typeface
-        }
-        return@remember { text -> placeAccents(text, AccentedFont, scales::of) }
+    return remember(resolver, style.fontFamily, style.fontWeight) { accentPlacer(resolver, style) }
+}
+
+/** [rememberAccentPlacer]'s, with the fonts [resolver] finds. `:tool-device-tests` tests it with a device's. */
+fun accentPlacer(resolver: FontFamily.Resolver, style: TextStyle): (AnnotatedString) -> AnnotatedString {
+    val scales = AccentScales { family, span ->
+        resolver.resolve(
+            family ?: span.fontFamily ?: style.fontFamily,
+            span.fontWeight ?: style.fontWeight ?: FontWeight.Normal,
+            span.fontStyle ?: FontStyle.Normal,
+        ).value as? Typeface
     }
+    return { text -> placeAccents(text, AccentedFont, scales::of) }
 }
 
 /**
