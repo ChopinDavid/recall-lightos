@@ -46,6 +46,9 @@ object EngineHolder {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val lane: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
 
+    /** Whether a sync is under way, and with it the likely reason for a wait on the [lane]. */
+    val syncActivity = SyncActivity()
+
     /**
      * The native-load step, invoked exactly once before the backend is first created.
      * Defaults to `System.loadLibrary("rsdroid")` for on-device use. It is a

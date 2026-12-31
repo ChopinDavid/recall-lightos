@@ -1,10 +1,16 @@
 package com.dvdutch.recall.engine
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import net.ankiweb.rsdroid.testing.RustBackendLoader
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -100,5 +106,34 @@ class SyncControllerNetworkTest {
             SyncFailure.classify(error, config.endpoint, networks),
         )
         assertNull(controller.cachedAuthForTest())
+    }
+
+    @Test
+    fun `every exchange with the server shows as a sync, from waiting its turn until it fails`() {
+        val controller = SyncController(
+            SyncConfig("http://127.0.0.1:1/", "user", "pass"),
+            EngineHolder,
+            collectionFile = { tmpDir.resolve("collection.anki2").toFile() },
+            networks = { emptyList() },
+            reachable = { true },
+        )
+        val exchanges = mapOf<String, suspend () -> Any>(
+            "sync" to { controller.sync(media = false) },
+            "login" to { controller.login() },
+            "media sync" to { controller.startMediaSync() },
+            "full sync" to { controller.fullSync(upload = true) },
+            "full download" to { controller.fullDownload(force = false) },
+        )
+        for ((name, exchange) in exchanges) runBlocking {
+            val active = EngineHolder.syncActivity.active
+            assertFalse(active.first(), "nothing is syncing before the $name")
+            val engineBusy = CountDownLatch(1)
+            val busy = launch(EngineHolder.lane) { engineBusy.await() }
+            val running = launch(Dispatchers.IO) { runCatching { exchange() } }
+            withTimeout(5_000) { active.first { it } }
+            engineBusy.countDown()
+            joinAll(busy, running)
+            assertFalse(active.first(), "the $name is over")
+        }
     }
 }

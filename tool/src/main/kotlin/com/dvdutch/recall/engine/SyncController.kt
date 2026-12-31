@@ -5,6 +5,7 @@ import anki.sync.SyncAuth
 import anki.sync.SyncCollectionResponse
 import anki.sync.SyncLoginRequest
 import com.dvdutch.recall.api.SyncInfo
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -120,6 +121,10 @@ open class SyncController(
             config.username.isNotBlank() &&
             config.password.isNotBlank()
 
+    /** Runs [block], which talks to the server, on the lane, and counts it as [SyncActivity]. */
+    private suspend fun <T> exchange(block: suspend CoroutineScope.() -> T): T =
+        holder.syncActivity.during { withContext(holder.lane, block) }
+
     /**
      * Logs in (if not already cached) and returns the [SyncAuth]. MUST be called on
      * [EngineHolder.lane]. Mirrors `SyncManager._login`: the auth is memoised so repeated
@@ -143,7 +148,7 @@ open class SyncController(
      */
     open suspend fun login(): SyncAuth {
         if (!reachable(config.endpoint)) throw SyncServerUnreachableException(config.endpoint)
-        return withContext(holder.lane) { loginOnLane() }
+        return exchange { loginOnLane() }
     }
 
     /**
@@ -163,7 +168,10 @@ open class SyncController(
      *
      * [media] toggles media sync (studyStart/finish pass `true`; the periodic job may too).
      */
-    open suspend fun sync(media: Boolean = true): SyncInfo {
+    open suspend fun sync(media: Boolean = true): SyncInfo =
+        holder.syncActivity.during { syncNow(media) }
+
+    private suspend fun syncNow(media: Boolean): SyncInfo {
         if (!configured) return SyncInfo(synced = false, detail = "sync not configured")
         if (_needsAttention.value) {
             return SyncInfo(synced = false, detail = "needs attention: full sync required")
@@ -209,7 +217,7 @@ open class SyncController(
      * throws on a login or network failure (callers treat it as best-effort).
      */
     open suspend fun startMediaSync() {
-        withContext(holder.lane) {
+        exchange {
             clearEndedMediaSync()
             holder.backend().syncMedia(loginOnLane())
         }
@@ -260,7 +268,7 @@ open class SyncController(
      * optional and AnkiDroid only sets it when a media USN is known).
      */
     open suspend fun fullSync(upload: Boolean) {
-        withContext(holder.lane) {
+        exchange {
             val backend = holder.backend()
             val request = FullUploadOrDownloadRequest.newBuilder()
                 .setAuth(loginOnLane())
@@ -302,7 +310,7 @@ open class SyncController(
                 FullDownloadResult.Failed(t.message ?: t.toString())
             }
         }
-        return withContext(holder.lane) {
+        return exchange {
             val ops = RealFullDownloadOps(fileProvider)
             FullDownloadFlow.run(ops, force).also { result ->
                 if (result is FullDownloadResult.Downloaded) {

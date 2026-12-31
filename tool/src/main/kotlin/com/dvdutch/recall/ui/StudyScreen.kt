@@ -60,7 +60,7 @@ import kotlinx.coroutines.flow.first
 /**
  * The study session screen for one deck. It renders whichever [StudyState] the
  * [StudyViewModel]'s [com.dvdutch.recall.study.StudyMachine] currently exposes:
- * Loading → a centered "…"; ShowingFront → the card front + a "Reveal" bar;
+ * Loading → a line saying what it waits for; ShowingFront → the card front + a "Reveal" bar;
  * ShowingBack → the card back + four grade buttons (again/hard/good/easy);
  * Finished → a summary; Failed → mapped copy with a retry when retriable.
  * A slim session-counts header sits under the top bar throughout. Leaving the
@@ -87,6 +87,7 @@ class StudyScreen(
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.state.collectAsState()
         val mediaLoader by viewModel.mediaLoader.collectAsState()
+        val syncRunning by viewModel.syncRunning.collectAsState()
 
         // Whether the card-actions menu (bury / suspend / mark) is open. Local UI state:
         // it only ever opens over a live card and closes the moment an action fires.
@@ -160,7 +161,7 @@ class StudyScreen(
                 state.leech()?.let { LeechNotice(it) }
 
                 when (val s = state) {
-                    is StudyState.Loading -> CenteredMessage("…")
+                    is StudyState.Loading -> CenteredMessage(openingDeckLine(syncRunning))
 
                     is StudyState.ShowingFront -> CardBody(
                         card = s.card,

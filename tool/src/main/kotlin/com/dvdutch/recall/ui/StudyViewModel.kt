@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.dvdutch.recall.api.EngineApi
 import com.dvdutch.recall.audio.CardAudioPlayer
 import com.dvdutch.recall.engine.RecallEngine
+import com.dvdutch.recall.engine.heldFor
 import com.dvdutch.recall.study.StudyMachine
 import com.dvdutch.recall.study.FailCause
 import com.dvdutch.recall.study.StudyState
@@ -16,8 +17,10 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -91,6 +94,11 @@ class StudyViewModel(
 
     private val _state = MutableStateFlow<StudyState>(StudyState.Loading)
     val state: StateFlow<StudyState> = _state.asStateFlow()
+
+    /** True while a sync has been going long enough to be why the deck isn't open yet. */
+    val syncRunning: StateFlow<Boolean> = engine.syncing
+        .heldFor(SYNC_LINE_DELAY_MS)
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     /**
      * The session's image loader, reading media straight from the on-device
