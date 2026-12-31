@@ -18,9 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import net.ankiweb.rsdroid.Backend
 import net.ankiweb.rsdroid.testing.RustBackendLoader
-import org.junit.Assume
 import java.nio.file.Files
-import java.time.LocalTime
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -105,9 +103,18 @@ class StudyMachineEngineTest {
         b.addOrUpdateDeckConfigLegacy(ByteString.copyFromUtf8(changed.toString()))
     }
 
-    private fun setRollover(hour: Int) = onEngine { b ->
-        val p = b.getPreferences()
-        b.setPreferences(p.toBuilder().setScheduling(p.scheduling.toBuilder().setRollover(hour)).build())
+    /** Makes the collection [days] older, which moves its today on by as many, whatever the time is. */
+    private fun ageCollection(days: Int) = onEngine { b ->
+        val before = b.schedTimingToday().daysElapsed
+        val sql = "update col set crt = crt - ${days * 86_400}"
+        b.runDbCommand(ByteString.copyFromUtf8("""{"kind":"query","sql":"$sql","args":[],"first_row_only":false}"""))
+        // rslib only works out the day again when the hour it starts at changes.
+        val prefs = b.getPreferences()
+        val rollover = prefs.scheduling.rollover
+        for (hour in listOf((rollover + 1) % 24, rollover)) {
+            b.setPreferences(prefs.toBuilder().setScheduling(prefs.scheduling.toBuilder().setRollover(hour)).build())
+        }
+        assertEquals(before + days, b.schedTimingToday().daysElapsed)
     }
 
     private fun StudyMachine.front() = (state.value as StudyState.ShowingFront).card.cardId
@@ -148,19 +155,12 @@ class StudyMachineEngineTest {
     // review, so they no longer match, though the card itself hasn't changed.
     @Test
     fun `the day rolling over behind the session loses no grades`() = runBlocking {
-        val hour = LocalTime.now().hour
-        Assume.assumeTrue("there is no later hour today to move the rollover to", hour < 23)
-        // Created just now, the collection would have no earlier day to be on.
-        onEngine { b ->
-            val sql = "update col set crt = crt - 864000"
-            b.runDbCommand(ByteString.copyFromUtf8("""{"kind":"query","sql":"$sql","args":[],"first_row_only":false}"""))
-        }
-        setRollover(hour + 1)
+        ageCollection(days = 10)
         val m = machine(seed(reviews = 15, news = 0))
         m.start()
         m.reveal()
 
-        setRollover(hour) // the day that was still going an hour from now has ended
+        ageCollection(days = 1)
 
         m.grade("easy")
         assertEquals(1, answersLogged())
