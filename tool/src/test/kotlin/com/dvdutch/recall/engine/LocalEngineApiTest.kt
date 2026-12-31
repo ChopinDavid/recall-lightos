@@ -9,11 +9,16 @@ import com.dvdutch.recall.api.CardPayload
 import com.dvdutch.recall.api.Leech
 import com.dvdutch.recall.api.OcclusionNode
 import com.dvdutch.recall.api.OcclusionShapeState
+import com.dvdutch.recall.api.RenderNode
 import com.dvdutch.recall.api.ShapeState
 import com.dvdutch.recall.api.StudyQueue
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
 import com.dvdutch.recall.api.UnsupportedNode
+import com.dvdutch.recall.ui.activeSideAudio
+import com.dvdutch.recall.ui.replayableAudio
+import com.dvdutch.recall.ui.sideNeedsAggregateReplay
+import com.dvdutch.recall.ui.trackFilenames
 import com.google.protobuf.ByteString
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -407,6 +412,52 @@ class LocalEngineApiTest {
         assertEquals(listOf(0, 1), tracks, "expected two inline audio runs in order, got $tracks")
         // The ordered filename list still maps index → track for playback.
         assertEquals(listOf("word.mp3", "sentence.mp3"), card.frontAudio)
+    }
+
+    /** The sound each glyph on [nodes] plays, in reading order. */
+    private fun glyphSounds(nodes: List<RenderNode>, sounds: List<String>): List<String> =
+        nodes.filterIsInstance<TextNode>().flatMap { it.runs }.mapNotNull { it.audioTrack }.flatMap { trackFilenames(sounds, it) }
+
+    @Test
+    fun `revealing a card plays only the sounds its back adds`() {
+        // Basic's back repeats the question with {{FrontSide}}, sounds and all.
+        selectDeck(seedNote("Reveal", "[sound:word.mp3] он [sound:sentence.mp3]", "he [sound:he.mp3]"))
+        val card = runBlocking { api.queue(20) }.cards.first()
+        assertEquals(listOf("word.mp3", "sentence.mp3"), activeSideAudio(card, showBack = false))
+        assertEquals(listOf("he.mp3"), activeSideAudio(card, showBack = true))
+        // Every glyph is still there, and plays the sound it stands for.
+        assertEquals(listOf("word.mp3", "sentence.mp3"), glyphSounds(card.front, replayableAudio(card, showBack = false)))
+        assertEquals(
+            listOf("word.mp3", "sentence.mp3", "he.mp3"),
+            glyphSounds(card.back, replayableAudio(card, showBack = true)),
+        )
+        assertTrue(card.back.none { it is UnsupportedNode }, "every sound has a glyph, got ${card.back}")
+    }
+
+    @Test
+    fun `a back without sounds of its own plays nothing on reveal`() {
+        selectDeck(seedNote("RevealSilent", "он [sound:word.mp3]", "he"))
+        val card = runBlocking { api.queue(20) }.cards.first()
+        assertEquals(emptyList(), activeSideAudio(card, showBack = true))
+        assertEquals(listOf("word.mp3"), glyphSounds(card.back, replayableAudio(card, showBack = true)))
+    }
+
+    @Test
+    fun `a back that has the question's sound in a field of its own plays it`() {
+        selectDeck(seedNote("RevealSame", "он [sound:word.mp3]", "he [sound:word.mp3]"))
+        val card = runBlocking { api.queue(20) }.cards.first()
+        assertEquals(listOf("word.mp3"), activeSideAudio(card, showBack = true))
+        assertEquals(listOf("word.mp3", "word.mp3"), glyphSounds(card.back, replayableAudio(card, showBack = true)))
+    }
+
+    @Test
+    fun `a sound in a hidden element keeps the replay row on both sides`() {
+        selectDeck(seedNote("Hidden", "он<div style=\"display:none\">[sound:word.mp3]</div>", "he"))
+        val card = runBlocking { api.queue(20) }.cards.first()
+        for (back in listOf(false, true)) {
+            assertTrue(sideNeedsAggregateReplay(card, showBack = back), "back=$back")
+            assertEquals(listOf("word.mp3"), replayableAudio(card, showBack = back))
+        }
     }
 
     @Test

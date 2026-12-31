@@ -14,3 +14,21 @@ import anki.card_rendering.AVTag
  */
 fun soundFilenames(tags: List<AVTag>): List<String> =
     tags.filter { it.hasSoundOrVideo() }.map { it.soundOrVideo }
+
+private val PLAY_MARKER = Regex("""\[anki:play:([qa]):(\d+)]""")
+
+/**
+ * The answer's [text] with its own play markers renumbered to follow the question's
+ * [questionSounds]. The question's markers and the answer's both count from 0, and a back
+ * with `{{FrontSide}}` has both; on the back, a track is an index into the question's sounds
+ * followed by the answer's.
+ */
+internal fun answerTracksAfter(questionSounds: Int, text: String): String =
+    PLAY_MARKER.replace(text) { m ->
+        val (side, track) = m.destructured
+        if (side == "a") "[anki:play:a:${track.toInt() + questionSounds}]" else m.value
+    }
+
+/** The track of every play marker in [text]. */
+internal fun playMarkerTracks(text: String): List<Int> =
+    PLAY_MARKER.findAll(text).map { it.groupValues[2].toInt() }.toList()

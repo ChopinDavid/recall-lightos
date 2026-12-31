@@ -443,16 +443,16 @@ private fun androidx.compose.foundation.layout.ColumnScope.CardBody(
     onTypeAnswer: (() -> Unit)? = null,
     typeAnswerReveal: com.dvdutch.recall.study.TypeAnswerReveal? = null,
 ) {
-    val sideAudio = activeSideAudio(card, showBack)
+    val sideAudio = replayableAudio(card, showBack)
     // The MASKS peek control appears ONLY on a side that actually carries an occlusion image.
     val sideHasOcclusion = (if (showBack) card.back else card.front)
         .any { it is com.dvdutch.recall.api.OcclusionNode }
 
     // Auto-play the current side's audio once per (card, side) transition — front on
     // show, back on reveal (Anki's default). Keyed so it fires on the transition, not on
-    // every recomposition; an empty list is a no-op play (nothing to hear this side).
+    // every recomposition; an empty list only stops what the other side was playing.
     LaunchedEffect(card.cardId, showBack) {
-        onAutoPlay(sideAudio)
+        onAutoPlay(activeSideAudio(card, showBack))
     }
 
     // We own the card body's scroll offset (via our CardScrollView, since the SDK's
