@@ -143,6 +143,9 @@ data class ClozeNode(
     // A revealed answer's styled runs (a <sub> or <b> inside the deletion), when it has
     // any; [text] stays the flat parity text. Phone-side only, NOT parity-governed.
     val runs: List<TextRun>? = null,
+    // The text-align around it, for a line that is only clozes (see [TextNode.align]).
+    // Phone-side only, NOT parity-governed.
+    val align: BlockAlign = BlockAlign.START,
 ) : RenderNode
 
 @Serializable

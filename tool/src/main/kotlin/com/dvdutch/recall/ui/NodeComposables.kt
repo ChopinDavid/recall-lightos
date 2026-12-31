@@ -431,7 +431,7 @@ fun TextStyle.scaledBy(scale: Float): TextStyle {
 }
 
 /** Maps the wire [BlockAlign] to a Compose [TextAlign]. */
-private fun BlockAlign.toTextAlign(): TextAlign = when (this) {
+internal fun BlockAlign.toTextAlign(): TextAlign = when (this) {
     BlockAlign.START -> TextAlign.Start
     BlockAlign.CENTER -> TextAlign.Center
     BlockAlign.END -> TextAlign.End

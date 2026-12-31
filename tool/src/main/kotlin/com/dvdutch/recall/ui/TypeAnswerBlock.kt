@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import com.dvdutch.recall.api.BlockAlign
 import com.dvdutch.recall.api.RenderNode
 import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
@@ -31,6 +32,10 @@ fun typeAnswerRevealNode(reveal: TypeAnswerReveal): RenderNode = when (reveal) {
     is TypeAnswerReveal.Expected ->
         TextNode(listOf(TextRun("answer: ${reveal.answer}", mono = true)))
 }
+
+/** The alignment of the type-answer block below [nodes]: that of the last text in them. Pure and unit-tested. */
+fun typeAnswerAlign(nodes: List<RenderNode>): BlockAlign =
+    nodes.filterIsInstance<TextNode>().lastOrNull()?.align ?: BlockAlign.START
 
 /**
  * The "TYPE ANSWER" affordance shown on a type-answer card's front (above REVEAL), styled
@@ -59,10 +64,11 @@ fun TypeAnswerRow(onOpen: () -> Unit) {
  * The set-off type-answer result block shown near the top of the back. It renders the
  * [typeAnswerRevealNode] with a light "your answer" caption, clearly separated from the
  * card content below. The marker's original inline position is lost by design (stripped at
- * the engine), so the block sits at the top rather than where `{{type:Field}}` was.
+ * the engine), so the block sits at the top rather than where `{{type:Field}}` was, and
+ * takes its [align] from the text above it ([typeAnswerAlign]).
  */
 @Composable
-fun TypeAnswerRevealBlock(reveal: TypeAnswerReveal, mediaLoader: MediaLoader?) {
+fun TypeAnswerRevealBlock(reveal: TypeAnswerReveal, mediaLoader: MediaLoader?, align: BlockAlign = BlockAlign.START) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -72,7 +78,10 @@ fun TypeAnswerRevealBlock(reveal: TypeAnswerReveal, mediaLoader: MediaLoader?) {
             text = if (reveal is TypeAnswerReveal.Diff) "your answer" else "expected answer",
             variant = LightTextVariant.Detail,
             lighten = true,
+            align = align.toTextAlign(),
+            modifier = Modifier.fillMaxWidth(),
         )
-        RenderNodeView(node = typeAnswerRevealNode(reveal), mediaLoader = mediaLoader)
+        val node = typeAnswerRevealNode(reveal)
+        RenderNodeView(node = (node as? TextNode)?.copy(align = align) ?: node, mediaLoader = mediaLoader)
     }
 }
