@@ -641,7 +641,8 @@ private fun GradeBar(buttons: List<GradeButton>, onGrade: (String) -> Unit) {
  * TRULY exhausted (AnkiDroid's serve-until-done model), so [StudyState.Finished] is
  * only ever reached at real exhaustion — never a fixed batch cap. The copy must
  * therefore be truthful about what, if anything, returns later today:
- *   - always the reviewed count;
+ *   - the reviewed count, unless nothing was: a deck opened with nothing to study had no
+ *     session, so the line below is all there is to say;
  *   - if learning cards remain, they were held back only because they are scheduled a
  *     few minutes out, so they WILL be due again later today (pluralized on count);
  *   - otherwise a plain "all caught up".
@@ -662,7 +663,7 @@ object FinishedCopy {
         } else {
             "all caught up"
         }
-        return listOf(head, tail)
+        return if (reviewed > 0) listOf(head, tail) else listOf(tail)
     }
 }
 
@@ -735,12 +736,14 @@ private fun androidx.compose.foundation.layout.ColumnScope.FinishedBody(
             modifier = Modifier.padding(top = 1f.gridUnitsAsDp()),
         )
 
-        LightText(
-            text = lines[1],
-            variant = LightTextVariant.Copy,
-            lighten = true,
-            modifier = Modifier.padding(top = 0.5f.gridUnitsAsDp()),
-        )
+        lines.drop(1).forEach { line ->
+            LightText(
+                text = line,
+                variant = LightTextVariant.Copy,
+                lighten = true,
+                modifier = Modifier.padding(top = 0.5f.gridUnitsAsDp()),
+            )
+        }
 
         // Today in this deck: a small block of its own under the session summary.
         today?.let(TodayCopy::lines)?.forEachIndexed { i, line ->
