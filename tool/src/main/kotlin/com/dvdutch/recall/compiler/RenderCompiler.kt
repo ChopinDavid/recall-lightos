@@ -49,7 +49,11 @@ fun compileHtml(
     // the hierarchical ones. Empty (the common case) disables the mapping wholly.
     val ctx = Ctx(side, tags.filter { it.contains("::") }.toSet())
     val sheets = Sheets(hidden, layout, margins, fontSize, listStyle, cardBasePx)
-    walk(root, ctx, emptySet(), sheets, BlockAlign.START, emptyList())
+    // Anki shows the card inside an element with the class `card`, so a `.card` rule's
+    // text-align is what the whole card starts from.
+    val cardAlign = layout.alignForClasses(listOf("card")) ?: BlockAlign.START
+    ctx.align = cardAlign
+    walk(root, ctx, emptySet(), sheets, cardAlign, emptyList())
     ctx.flushText()
     return ctx.nodes
 }
@@ -215,7 +219,7 @@ private class Ctx(val side: String, val hierarchicalTags: Set<String> = emptySet
 
     /** Emits an inline cloze, joined to the open line if there is one. */
     fun addCloze(node: ClozeNode) {
-        nodes.add(node.copy(joinsPrevious = lineOpen, spaceBefore = lineOpen && spaceBeforeNext))
+        nodes.add(node.copy(joinsPrevious = lineOpen, spaceBefore = lineOpen && spaceBeforeNext, align = align))
         lineOpen = true
         spaceBeforeNext = false
     }

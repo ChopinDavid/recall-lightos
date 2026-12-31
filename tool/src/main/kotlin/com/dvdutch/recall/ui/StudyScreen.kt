@@ -521,7 +521,11 @@ private fun androidx.compose.foundation.layout.ColumnScope.CardBody(
             val cut = typeAnswerBlockIndex(card.front, card.back)
             RenderNodeColumn(nodes = card.back.take(cut), mediaLoader = mediaLoader, masksHidden = masksHidden, onPlayTrack = onPlayTrack)
             Box(Modifier.onGloballyPositioned { coords -> dividerWindowY = coords.positionInWindow().y }) {
-                TypeAnswerRevealBlock(reveal = typeAnswerReveal, mediaLoader = mediaLoader)
+                TypeAnswerRevealBlock(
+                    reveal = typeAnswerReveal,
+                    mediaLoader = mediaLoader,
+                    align = typeAnswerAlign(card.back.take(cut)),
+                )
             }
             RenderNodeColumn(nodes = card.back.drop(cut), mediaLoader = mediaLoader, masksHidden = masksHidden, onPlayTrack = onPlayTrack)
         } else {

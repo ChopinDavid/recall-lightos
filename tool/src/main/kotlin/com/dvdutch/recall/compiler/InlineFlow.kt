@@ -88,7 +88,7 @@ object InlineFlow {
         val layout = line.firstOrNull { it is TextNode } as TextNode?
         return TextNode(
             runs = trimWhitespace(runs),
-            align = layout?.align ?: BlockAlign.START,
+            align = layout?.align ?: line.firstNotNullOfOrNull { (it as? ClozeNode)?.align } ?: BlockAlign.START,
             marginTop = layout?.marginTop ?: 0f,
             marginBottom = layout?.marginBottom ?: 0f,
             scale = layout?.scale ?: 1f,
