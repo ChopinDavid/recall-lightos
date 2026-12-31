@@ -1,24 +1,30 @@
 package com.dvdutch.recall.audio
 
-import android.media.AudioAttributes
-import android.media.MediaPlayer
+import com.thelightphone.sdk.audio.LightAudio
+import com.thelightphone.sdk.audio.LightAudioUsage
+import com.thelightphone.sdk.audio.LightPlaybackState
+import com.thelightphone.sdk.audio.LightPlayerSpec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
 import java.io.File
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 
 /**
- * The minimal playback surface [CardAudioPlayer] drives. Modelling only the six calls the
- * queue needs lets the sequential state machine be unit-tested against a fake that fires its
- * completion callback on demand — the real [android.media.MediaPlayer] wrapper
- * ([RealMediaPlayback]) needs the Android runtime and is emulator-verified in Task 3.
+ * Plays one track. Modelling only what the queue needs lets [CardAudioPlayer] be unit-tested
+ * against a fake that ends its track on demand; the real one ([SdkMediaPlayback]) needs the
+ * Android runtime.
  */
 interface MediaPlayback {
-    fun setDataSource(path: String)
-    fun prepare()
-    fun start()
-    fun setOnCompletion(cb: () -> Unit)
-    fun stop()
+    /** Plays [file], and calls [onEnd] when it's over or turns out not to be playable. */
+    fun play(file: File, onEnd: () -> Unit)
+
+    /** Stops playing and frees the player. [play]'s callback isn't called after this. */
     fun release()
 }
 
@@ -29,29 +35,28 @@ interface MediaPlayback {
  * rather than crashing the review — the same "never silently break the review" principle.
  *
  * Playback advances one track at a time: the next track starts only when the previous one's
- * completion callback fires. [MediaPlayer.prepare] can block, so every player mutation runs on
- * a dedicated single-thread [runner] (default: a single-thread executor) off the caller's
- * thread — never on `EngineHolder.lane`, since this is not a backend call.
+ * end callback fires. The SDK's player belongs to the main thread, and loads and decodes on
+ * threads of its own, so every player mutation runs there by default (see [runner]).
  *
  * **Serialized player mutations (the double-grade race):** all state that a running player can
  * touch — the current player, the queue, and an epoch token — is mutated only on [runner], the
  * single serialization point. Each `play`/`stop`/`release` bumps [epoch]; a player captures the
  * epoch it was started under and its completion callback is inert if the epoch has since moved
- * on. So a new `play()` arriving mid-playback reliably stops+releases the old player and a stale
+ * on. So a new `play()` arriving mid-playback reliably releases the old player and a stale
  * late completion from a replaced/stopped/released player can never advance the current queue.
  *
  * @param resolve bare media name → on-disk [File] (or null when unknown); production uses
  *   `RecallStorage::mediaFile`. A returned file that does not exist is treated as missing.
- * @param factory builds a fresh [MediaPlayback] per track; production builds [RealMediaPlayback].
- * @param runner off-main serialization seam; production is a single-thread executor, tests inject
- *   a synchronous inline runner so the queue is asserted deterministically.
+ * @param factory builds a fresh [MediaPlayback] per track; production builds [SdkMediaPlayback].
+ * @param runner serialization seam; production is the main thread, tests inject a synchronous
+ *   inline runner so the queue is asserted deterministically.
  */
 class CardAudioPlayer(
     private val resolve: (String) -> File?,
-    private val factory: () -> MediaPlayback = { RealMediaPlayback() },
-    private val runner: (Runnable) -> Unit = serialAudioRunner(),
+    private val factory: () -> MediaPlayback,
+    private val runner: (Runnable) -> Unit = mainThreadRunner(),
 ) {
-    /** The player currently prepared/started, if any. Mutated only on [runner]. */
+    /** The player of the current track, if any. Mutated only on [runner]. */
     private var current: MediaPlayback? = null
 
     /** Remaining tracks to play after the current one completes. Mutated only on [runner]. */
@@ -92,52 +97,37 @@ class CardAudioPlayer(
         stop()
     }
 
-    /** Stops+releases [current] if present and clears the reference. Runs only on [runner]. */
+    /** Releases [current], which stops it, and clears the reference. Runs only on [runner]. */
     private fun stopCurrentLocked() {
-        current?.let { player ->
-            runCatching { player.stop() }
-            runCatching { player.release() }
-        }
+        current?.let { player -> runCatching { player.release() } }
         current = null
     }
 
     /**
-     * Pops entries until one resolves to an existing file, plays it, and arms its completion
-     * callback to advance the queue. Skips entries that don't resolve or whose file is missing.
-     * Runs only on [runner]; [session] is the epoch this advance belongs to.
+     * Pops entries until one resolves to an existing file and plays it; its end advances the
+     * queue. Skips entries that don't resolve or whose file is missing. A track that can't be
+     * played (corrupt, 0-byte from an interrupted media sync, or an unsupported format) ends at
+     * once, so it's skipped too. Runs only on [runner]; [session] is the epoch this advance
+     * belongs to.
      */
     private fun advanceLocked(session: Long) {
         while (queue.isNotEmpty()) {
-            val name = queue.removeFirst()
-            val file = resolve(name)
+            val file = resolve(queue.removeFirst())
             if (file == null || !file.isFile) continue // missing media → skip gracefully
-            val player = factory()
             try {
-                player.setDataSource(file.absolutePath)
-                player.prepare()
-            } catch (e: Exception) {
-                // Unplayable (corrupt, 0-byte from an interrupted media sync, or an
-                // unsupported format): skip to the next track. An exception escaping this
-                // background thread would crash the app.
-                runCatching { player.release() }
-                continue
-            }
-            // Only a prepared player becomes current, so stop() never hits an unprepared one.
-            current = player
-            player.setOnCompletion {
-                runner {
-                    // Inert if this player was replaced/stopped/released in the meantime.
-                    if (session != epoch) return@runner
-                    current?.release()
-                    current = null
-                    advanceLocked(session)
+                val player = factory()
+                current = player
+                player.play(file) {
+                    runner {
+                        // Inert if this player was replaced/stopped/released in the meantime.
+                        if (session != epoch || player !== current) return@runner
+                        stopCurrentLocked()
+                        advanceLocked(session)
+                    }
                 }
-            }
-            try {
-                player.start()
-            } catch (e: Exception) {
-                runCatching { player.release() }
-                current = null
+            } catch (_: Exception) {
+                // An exception escaping here would crash the app over one card's sound.
+                stopCurrentLocked()
                 continue
             }
             return
@@ -148,58 +138,39 @@ class CardAudioPlayer(
 }
 
 /**
- * Production [MediaPlayback]: a thin passthrough over [android.media.MediaPlayer], playing as
- * [CardAudioAttributes] describes. Not unit-tested (the Android runtime is required);
- * emulator-verified in Task 3. Keep it obvious — the queue logic and its races live in
- * [CardAudioPlayer] and are covered by the fake.
+ * Production [MediaPlayback]: one [com.thelightphone.sdk.audio.LightAudioPlayer] per track, the
+ * only player Light lets a tool use for files. Main thread only. Keep it obvious: the queue and
+ * its races live in [CardAudioPlayer].
+ *
+ * Card audio is mostly words and sentences read aloud, so it plays as [LightAudioUsage.Speech],
+ * at the phone's media volume. While a clip plays, and for 5 seconds after, LightOS's volume
+ * keys adjust that volume instead of the ringer's. No usage the SDK offers follows the ringer or
+ * is muted with it, so card audio still sounds while the phone is on silent.
  */
-class RealMediaPlayback : MediaPlayback {
-    private val player = MediaPlayer().apply { setAudioAttributes(CardAudioAttributes.build()) }
+class SdkMediaPlayback(audio: LightAudio) : MediaPlayback {
+    private val player = audio.newPlayer(LightPlayerSpec(usage = LightAudioUsage.Speech))
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    override fun setDataSource(path: String) = player.setDataSource(path)
-    override fun prepare() = player.prepare()
-    override fun start() = player.start()
-    override fun setOnCompletion(cb: () -> Unit) {
-        player.setOnCompletionListener { cb() }
+    override fun play(file: File, onEnd: () -> Unit) {
+        player.setSource(file)
+        player.play()
+        scope.launch {
+            merge(
+                player.playbackState.filter { it == LightPlaybackState.Ended },
+                player.error.filterNotNull(),
+            ).first()
+            onEnd()
+        }
     }
-    override fun stop() = player.stop()
-    override fun release() = player.release()
+
+    override fun release() {
+        scope.cancel()
+        player.release()
+    }
 }
 
-/**
- * What card audio tells Android it is, which decides the volume it plays at.
- *
- * A bare [MediaPlayer] plays as media, at the media volume. On the Light Phone III the volume
- * buttons step LightOS's own ladder (silent, vibrate only, then the ringer levels; the SDK's
- * emulator models it in `LightAudioManager`), and a card's clip is over before a press could
- * catch it playing. So turning the phone down, or silencing it, left card audio at full media
- * volume.
- *
- * As a system sound it plays on the one stream that both follows the ringer and is routed like
- * media. On a phone, Android's AudioService copies every ringer volume change to the system
- * stream and mutes it with the ringer on silent and vibrate only, and headphones still get it.
- * The obvious alternatives don't do both: since Android 14 the notification volume is separate
- * from the ringer's, and a ringtone plays out of the speaker even with headphones in. The
- * [MediaPlayer] has no Context to read the ringer itself: the Light SDK keeps tools away from
- * the system's AudioManager, so the audio's usage is the way to follow it.
- */
-object CardAudioAttributes {
-    fun build(): AudioAttributes = AudioAttributes.Builder()
-        // The system stream: the ringer's volume, muted on silent and vibrate (see above).
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-        // Card audio is mostly speech: words and sentences read aloud.
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        .build()
-}
-
-/**
- * The production [CardAudioPlayer] runner: one worker thread, so player mutations stay
- * serialized in order, which exits after 30 s idle. Each study session builds a player,
- * and a plain single-thread executor's thread would otherwise live forever.
- */
-private fun serialAudioRunner(): (Runnable) -> Unit {
-    val exec = ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
-        Thread(r, "CardAudioPlayer").apply { isDaemon = true }
-    }
-    return { work -> exec.execute(work) }
+/** The production [CardAudioPlayer] runner: the main thread, at once when already on it. */
+private fun mainThreadRunner(): (Runnable) -> Unit {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    return { work -> scope.launch { work.run() } }
 }
