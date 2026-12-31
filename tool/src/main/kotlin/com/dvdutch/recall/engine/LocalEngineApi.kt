@@ -134,10 +134,12 @@ class LocalEngineApi(
     /**
      * Builds the study queue: `getQueuedCards` then, per entry, a self-contained
      * [CardPayload] (rendered front/back nodes, opaque base64 `states`, next-due
-     * labels). Mirrors `anki_bridge.routes.queue`.
+     * labels). Mirrors `anki_bridge.routes.queue`. In a session, always from the deck it was
+     * opened on ([keepSessionDeck]).
      */
     override suspend fun queue(limit: Int): QueueResponse = withContext(holder.lane) {
         val backend = holder.backend()
+        keepSessionDeck(backend)
         val queued = backend.getQueuedCards(limit, false)
         val cards = queued.cardsList.map { entry -> cardPayload(backend, entry) }
         QueueResponse(
@@ -156,6 +158,20 @@ class LocalEngineApi(
             // and is exactly the op AnkiDroid's toolbar Undo would revert here.
             undoableAnswer = isAnswerUndoable(backend),
         )
+    }
+
+    /** The deck [studyStart] opened, or null before it has. Only touched on [EngineHolder.lane]. */
+    private var sessionDeck: Long? = null
+
+    /**
+     * Selects the session's deck again if it no longer is. rslib queues the cards of the selected
+     * deck, and that selection is part of the collection, so it syncs: one in the middle of a
+     * session (on pause, or the hourly job) can bring the deck last used on another device, and
+     * the session would carry on in that one. Changes nothing while the deck is still selected.
+     * MUST be called on [EngineHolder.lane].
+     */
+    private fun keepSessionDeck(backend: Backend) {
+        sessionDeck?.let(backend::setCurrentDeck)
     }
 
     /**
@@ -674,6 +690,7 @@ class LocalEngineApi(
         return withContext(holder.lane) {
             val backend = holder.backend()
             backend.setCurrentDeck(deckId)
+            sessionDeck = deckId
             val queued = backend.getQueuedCards(1, false)
             StudyStartResponse(
                 counts = Counts(
