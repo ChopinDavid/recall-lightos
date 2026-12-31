@@ -266,8 +266,9 @@ private fun LightAnnotatedCopy(
 ) {
     // Fix C: uniform line boxes so a combining accent can't inflate a line's gap.
     val style = cardCopyStyle(LightThemeTokens.typography.copy).scaledBy(scale)
-    // The LP3's font draws a stress mark through its letter; raised, it sits above it.
-    val text = accentsPlaced(annotated, style)
+    // The LP3 draws a stress mark over the letter after its own; set right, it's over its own.
+    val placeAccents = rememberAccentPlacer(style)
+    val text = remember(annotated, placeAccents) { placeAccents(annotated) }
     // propagateMinConstraints: the text keeps the exact width a fillMaxWidth or weight gives
     // this block, so text-align still bites, and wraps its content otherwise, as it did before.
     BoxWithConstraints(modifier, propagateMinConstraints = true) {
@@ -828,16 +829,17 @@ private fun RenderRow(
 private fun rememberFittedRow(node: RowNode, maxWidth: Int): FittedRow {
     val measurer = rememberTextMeasurer()
     val style = cardCopyStyle(LightThemeTokens.typography.copy)
+    val placeAccents = rememberAccentPlacer(style)
     val em = with(LocalDensity.current) { style.fontSize.toPx() }
     val sections = LocalDisclosureState.current
     // Derived, so that opening a section inside a cell fits the row again.
-    val row by remember(node, maxWidth, measurer, style, em, sections) {
+    val row by remember(node, maxWidth, measurer, style, placeAccents, em, sections) {
         derivedStateOf {
             val measure = ContentMeasure(
                 em = em,
                 room = maxWidth.toFloat(),
                 isOpen = { sections?.isOpen(it) ?: it.open },
-            ) { runs, scale -> contentWidth(measurer, runsToAnnotatedString(runs), style.scaledBy(scale)) }
+            ) { runs, scale -> contentWidth(measurer, placeAccents(runsToAnnotatedString(runs)), style.scaledBy(scale)) }
             fitRow(node.cells, maxWidth.toFloat(), measure)
         }
     }

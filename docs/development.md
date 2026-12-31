@@ -29,6 +29,8 @@ Without the release keystore (see the top of `tool/build.gradle.kts`), `assemble
 
 No automated check looks at how the screens are laid out, or runs on LightOS itself: its keyboard app, its font, push notifications and special permissions. After changing any of that, look at it on the emulator or a phone.
 
+The emulator's fonts aren't the LP3's. There the main font is Akkurat, which has no Cyrillic, so Android draws Russian in the next font that has it: Noto Sans CJK, where the emulator uses Roboto. To see Russian as the LP3 draws it, put a font without Cyrillic in Roboto's place until the emulator restarts: `adb root`, `adb push` it to `/data/local/tmp/`, then in `adb shell`, `chcon u:object_r:system_file:s0` it, `mount --bind` it over `/system/fonts/Roboto-Regular.ttf`, and run `stop; start`.
+
 ### Live sync tests
 
 `LocalEngineApiTest`, `PeriodicSyncTest` and `SyncControllerTest` include tests that drive rslib's real sync client against a throwaway Anki sync server (`ThrowawaySyncServer`). They skip unless `RECALL_SYNC_TEST_PYTHON` points at a Python with the `anki` package. The PR check sets that up, and fails if any of Recall's tests skip. To run them yourself:
