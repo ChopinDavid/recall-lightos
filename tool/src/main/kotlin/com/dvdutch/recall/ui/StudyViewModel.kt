@@ -30,19 +30,12 @@ import java.util.UUID
  * ViewModel for [StudyScreen]. It owns one [StudyMachine] for the session and is
  * the single coroutine context that drives it.
  *
- * [StudyMachine] is NOT thread-safe (plain mutable buffer/counters and a
- * [kotlinx.coroutines.flow.MutableStateFlow] it mutates without locking), so
- * every `begin`/`reveal`/`grade`/`retry`/`finish` is `launch`ed on [driver] — a
- * `Dispatchers.Default.limitedParallelism(1)` dispatcher, i.e. a serial single-
- * lane executor. `limitedParallelism(1)` guarantees at most one coroutine runs on
- * it at a time, so these `launch`es form one queue and the machine is never
- * touched concurrently. This closes the races a plain multi-threaded dispatcher
- * (e.g. [Dispatchers.IO]) allowed: a double-tap grade can no longer have two
- * `grade()` bodies pass the ShowingBack guard at once, and a finish triggered by
- * hide/pause/back can no longer interleave with an in-flight grade mutating the
- * buffer or state. `reveal()` is synchronous but is routed through the same lane
- * so its state write is ordered against grades too. The machine's own
- * [StudyState] flow is surfaced directly to the UI.
+ * [StudyMachine] is not thread-safe, so every `begin`/`reveal`/`grade`/`retry`/`finish` is
+ * `launch`ed on [driver] — a `Dispatchers.Default.limitedParallelism(1)` dispatcher, on which
+ * at most one coroutine RUNS at a time. That alone doesn't make the calls take turns: one
+ * suspended in an engine call lets the next one run. The machine sees to that itself, so a
+ * double tap or a grade during a save can't act on a card another call is still working on.
+ * The machine's own [StudyState] flow is surfaced directly to the UI.
  *
  * The bridge client is built from the persisted URL + token exactly as the other
  * ViewModels do. The machine is created lazily on the first [begin] once those
@@ -202,9 +195,8 @@ class StudyViewModel(
 
     /**
      * Undoes the last grade via the machine (rslib's own undo). Routed through the
-     * same serial [driver] lane as grade/reveal so the undo can never interleave
-     * with an in-flight grade mutating the buffer/state. Stops any playing audio
-     * first, exactly as [grade] does, so the reverted card starts clean.
+     * same serial [driver] lane as grade/reveal. Stops any playing audio first, exactly as
+     * [grade] does, so the reverted card starts clean.
      */
     fun undo() {
         val m = machine ?: return

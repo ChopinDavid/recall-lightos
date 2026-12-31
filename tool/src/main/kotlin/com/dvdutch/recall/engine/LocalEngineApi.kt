@@ -478,7 +478,7 @@ class LocalEngineApi(
      *   - undecodable `states`  → `stale` (can never be applied safely);
      *   - card not found        → `gone` ([BackendNotFoundException]);
      *   - state mismatch        → `stale` ([BackendInvalidInputException] — rslib's
-     *     "card was modified" error);
+     *     "card was modified" error), unless only time has passed ([freshStates]);
      *   - otherwise             → `applied`, with [AnswerResult.leech] set when the answer
      *     made the card a leech (see [applyOne]).
      * An unexpected engine failure halts the batch: this item gets `"error"` and
@@ -598,6 +598,13 @@ class LocalEngineApi(
      * leeches ([Backend.stateIsLeech]) so the study screen can say so, and read the card back
      * afterwards to tell a suspended leech from a tagged one. Neither question can hold up
      * or fail the answer itself.
+     *
+     * rslib also turns down an answer for reasons that have nothing to do with the card having
+     * changed: the day rolled over while it was showing (its states count the days since the
+     * last review), or the queue was rebuilt in another order, by a sync, and the card is no
+     * longer at its head. The grade still stands, so it is given again with the states as they
+     * are now ([freshStates]); having failed, rslib has dropped its queue and takes an answer
+     * for any card until it builds the next one.
      */
     private fun applyOne(backend: Backend, ans: AnswerIn): AnswerResult {
         val states = try {
@@ -608,35 +615,60 @@ class LocalEngineApi(
             // decodable base64 but not a valid SchedulingStates proto
             return AnswerResult(ans.uuid, "stale")
         }
-        val rating = ratingOf(ans.rating)
+        if (ans.rating !in RATINGS) return AnswerResult(ans.uuid, "stale")
+        try {
+            return AnswerResult(ans.uuid, "applied", answerWith(backend, ans, states))
+        } catch (_: BackendNotFoundException) {
+            return AnswerResult(ans.uuid, "gone")
+        } catch (_: BackendInvalidInputException) {
+            // Turned down with these states; see whether they are only out of date.
+        }
+        return try {
+            val fresh = freshStates(backend, ans.cardId, states)
+                ?: return AnswerResult(ans.uuid, "stale")
+            AnswerResult(ans.uuid, "applied", answerWith(backend, ans, fresh))
+        } catch (_: BackendNotFoundException) {
+            AnswerResult(ans.uuid, "gone")
+        } catch (_: BackendInvalidInputException) {
+            AnswerResult(ans.uuid, "stale")
+        }
+    }
+
+    /**
+     * Gives rslib [ans]'s rating with [states], and returns what became of the card if that
+     * made it a leech. Throws whatever rslib does if it turns the answer down.
+     * MUST be called on [EngineHolder.lane].
+     */
+    private fun answerWith(backend: Backend, ans: AnswerIn, states: SchedulingStates): Leech? {
         val newState = when (ans.rating) {
             "again" -> states.again
             "hard" -> states.hard
             "good" -> states.good
-            "easy" -> states.easy
-            else -> return AnswerResult(ans.uuid, "stale")
+            else -> states.easy
         }
         val proto = CardAnswer.newBuilder()
             .setCardId(ans.cardId)
             .setCurrentState(states.current)
             .setNewState(newState)
-            .setRating(rating)
+            .setRating(ratingOf(ans.rating))
             .setAnsweredAtMillis(ans.answeredAt)
             .setMillisecondsTaken(minOf(ans.msTaken, maxAnswerMs(backend, ans.cardId)).toInt())
             .build()
         val leeches = ans.rating == "again" &&
             runCatching { backend.stateIsLeech(newState) }.getOrDefault(false)
-        try {
-            backend.answerCard(proto)
-        } catch (_: BackendNotFoundException) {
-            return AnswerResult(ans.uuid, "gone")
-        } catch (_: BackendInvalidInputException) {
-            // rslib rejected the answer because the card changed since these states
-            // were issued (stale states).
-            return AnswerResult(ans.uuid, "stale")
-        }
-        val leech = if (leeches) runCatching { leechOutcome(backend, ans.cardId) }.getOrNull() else null
-        return AnswerResult(ans.uuid, "applied", leech)
+        backend.answerCard(proto)
+        return if (leeches) runCatching { leechOutcome(backend, ans.cardId) }.getOrNull() else null
+    }
+
+    /**
+     * [cardId]'s states as rslib gives them now, if the card is otherwise just as it was when
+     * [issued] was ([onlyTimePassed]). Null if anything else about it changed (reviewed or
+     * rescheduled on desktop, say), when an answer to the card as it was must not be applied
+     * to the card as it is. MUST be called on [EngineHolder.lane].
+     */
+    private fun freshStates(backend: Backend, cardId: Long, issued: SchedulingStates): SchedulingStates? {
+        val fresh = backend.getSchedulingStates(cardId)
+        return fresh.takeIf { onlyTimePassed(issued.current, it.current) }
     }
 
     /**
@@ -768,6 +800,9 @@ class LocalEngineApi(
         )
     }
 }
+
+/** The ratings [AnswerIn.rating] can carry. */
+private val RATINGS = setOf("again", "hard", "good", "easy")
 
 /** Anki's default "maximum answer seconds" deck option. */
 private const val DEFAULT_MAX_ANSWER_SECS = 60

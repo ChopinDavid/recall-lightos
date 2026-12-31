@@ -14,7 +14,11 @@ import com.dvdutch.recall.api.TextNode
 import com.dvdutch.recall.api.TextRun
 import com.dvdutch.recall.api.TodayStats
 import com.dvdutch.recall.api.UndoResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -63,13 +67,19 @@ private class FakeBridge : EngineApi {
         return startScript.next()
     }
 
+    /** Like the engine: the script says what the whole queue holds, [limit] how much of it to return. */
     override suspend fun queue(limit: Int): QueueResponse {
         queueCalls++
-        return queueScript.next()
+        val whole = queueScript.next()
+        return whole.copy(cards = whole.cards.take(limit))
     }
+
+    /** When set, answers don't come back until it completes. */
+    var answerGate: CompletableDeferred<Unit>? = null
 
     override suspend fun answer(answers: List<AnswerIn>): List<AnswerResult> {
         answerArgs.add(answers)
+        answerGate?.await()
         return answerScript.next()
     }
 
@@ -206,9 +216,8 @@ class StudyMachineTest {
                 QueueResponse(listOf(card(1, "STATES-1"), card(2, "STATES-2")), counts(new = 2)),
             ),
         )
-        // buffer drops to 1 (<5) after answering card 1 -> prefetch returns nothing new.
         bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 1))),
+            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(2, "STATES-2")), counts(new = 1))),
         )
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
         val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1"))
@@ -241,8 +250,8 @@ class StudyMachineTest {
                 QueueResponse(listOf(card(1, "s1"), card(2, "s2"), card(3, "s3")), counts(review = 3)),
             ),
         )
-        // Each grade leaves fewer than 5 buffered, so each prefetches; nothing new comes back.
-        repeat(2) { bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(review = 2)))) }
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(card(2, "s2"), card(3, "s3")), counts(review = 2))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(card(3, "s3")), counts(review = 1))))
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied", Leech.SUSPENDED))))
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u2", "applied"))))
         val m = machine(bridge, uuid = uuids("u1", "u2"))
@@ -267,7 +276,7 @@ class StudyMachineTest {
         assertNull(after.leech)
     }
 
-    // queue exhaustion (buffer empty + empty counts) -> Finished with reviewed count.
+    // queue exhaustion (no cards + empty counts) -> Finished with reviewed count.
     @Test
     fun exhaustionFinishesWithReviewedCount() = runBlocking {
         val bridge = FakeBridge()
@@ -275,7 +284,6 @@ class StudyMachineTest {
         bridge.queueScript.add(
             FakeBridge.Outcome.Ok(QueueResponse(listOf(card(1, "s1")), counts(new = 1))),
         )
-        // buffer < 5 after removing card 1 -> prefetch returns empty with empty counts.
         bridge.queueScript.add(
             FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts())),
         )
@@ -334,59 +342,35 @@ class StudyMachineTest {
         assertEquals(1, bridge.todayCalls)
     }
 
-    // SERVE-UNTIL-DONE: grading through the ENTIRE initial batch when the engine
-    // still has more due cards must KEEP SERVING (never Finished at the batch
-    // boundary). The old model capped the session at the first batch; here the
-    // prefetch keeps topping up from the engine until it is truly exhausted, so
-    // after answering all 20 initial cards we are still ShowingFront on a fresh card.
+    // SERVE-UNTIL-DONE: there is no session cap. However many cards are due, the session goes
+    // on until the engine has none, asking for just the one it will show next.
     @Test
-    fun servesPastInitialBatchWhenEngineHasMoreDue() = runBlocking {
+    fun servesEveryDueCardUntilTheEngineHasNone() = runBlocking {
         val bridge = FakeBridge()
         bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 29), sync)))
-        // The initial batch is the full queue() default (20 cards) with 29 due total.
-        val batchA = (1L..20L).map { card(it, "a$it") }
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(batchA, counts(new = 29))))
-        // Every grade posts an applied answer.
-        repeat(20) { i ->
+        val due = (1L..29L).map { card(it, "s$it") }
+        for (left in 29 downTo 0) {
+            bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(due.takeLast(left), counts(new = left))))
+        }
+        repeat(29) { i ->
             bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u$i", "applied"))))
         }
-        // advance() drops the head then, while the buffer holds >= 5 cards, does a
-        // counts-only queue(1) whose card is DISCARDED (bait). Grades 1..15 keep the
-        // buffer at >= 5 (20 - 15 = 5), so they each consume one bait refresh.
-        val batchB = (21L..29L).map { card(it, "b$it") }
-        repeat(15) {
-            bridge.queueScript.add(
-                FakeBridge.Outcome.Ok(QueueResponse(listOf(card(99, "bait")), counts(new = 14))),
-            )
-        }
-        // Grade 16 drops the buffer to 4 (< 5) -> full prefetch: the engine STILL has
-        // due cards and hands back the remaining nine (ids 21..29), proving serve-until-done.
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(batchB, counts(new = 9))))
-        // Grades 17..20 keep the buffer >= 5 again (4 + 9 = 13, down to ~9), so they
-        // each consume a bait counts-only refresh.
-        repeat(10) {
-            bridge.queueScript.add(
-                FakeBridge.Outcome.Ok(QueueResponse(listOf(card(99, "bait")), counts(new = 9))),
-            )
-        }
-        val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids(*Array(20) { "u$it" }))
+        val m = machine(bridge)
         m.start()
 
-        // Grade all 20 initial cards. If the old batch cap were in force, the session
-        // would go Finished after the 20th; serve-until-done keeps a card in hand.
-        repeat(20) {
+        val served = mutableListOf<Long>()
+        while (m.state.value is StudyState.ShowingFront) {
+            served.add((m.state.value as StudyState.ShowingFront).card.cardId)
             m.reveal()
             m.grade("good")
         }
 
-        val state = m.state.value
-        assertTrue(state is StudyState.ShowingFront, "expected still serving, was $state")
-        // The card in hand comes from the engine's later batch, not the initial one.
-        assertTrue(state.card.cardId in 21L..29L, "was card ${state.card.cardId}")
+        assertEquals((1L..29L).toList(), served)
+        assertEquals(29, (m.state.value as StudyState.Finished).reviewed)
     }
 
     // Finished carries the counts from the MOST RECENT queue() response even when
-    // the buffer is now empty: learning cards may be due later today.
+    // it had no cards: learning cards may be due later today.
     @Test
     fun finishedCarriesLatestQueueCounts() = runBlocking {
         val bridge = FakeBridge()
@@ -394,7 +378,7 @@ class StudyMachineTest {
         bridge.queueScript.add(
             FakeBridge.Outcome.Ok(QueueResponse(listOf(card(1, "s1")), counts(new = 1))),
         )
-        // prefetch returns no cards NOW but reports 3 learning cards due later today.
+        // no cards NOW, but the engine reports 3 learning cards due later today.
         bridge.queueScript.add(
             FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(learning = 3))),
         )
@@ -432,6 +416,27 @@ class StudyMachineTest {
         assertEquals(0, state.reviewed) // stale did not count
     }
 
+    // An answer the engine turned down was not recorded, so if the engine still has the card
+    // at the head of its queue, it is shown again (with fresh states) rather than passed over.
+    @Test
+    fun staleAnswerShowsTheCardAgainWhileItIsStillDue() = runBlocking {
+        val bridge = FakeBridge()
+        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(review = 2), sync)))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(card(1, "s1"), card(2, "s2")), counts(review = 2))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(card(1, "s1-fresh"), card(2, "s2")), counts(review = 2))))
+        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "stale"))))
+        val m = machine(bridge)
+        m.start()
+        m.reveal()
+
+        m.grade("easy")
+
+        val state = m.state.value
+        assertTrue(state is StudyState.ShowingFront, "was $state")
+        assertEquals("s1-fresh", state.card.states)
+        assertEquals(2, state.counts.review)
+    }
+
     // grade receiving status "error" -> Failed(retriable=true), same card retained.
     @Test
     fun errorResultFailsRetriableKeepingCard() = runBlocking {
@@ -460,13 +465,12 @@ class StudyMachineTest {
         assertEquals(7L, bridge.answerArgs.last().single().cardId)
     }
 
-    // A mid-session transport failure then start() again with a fresh queue must
-    // NOT stack the stale leftover card: next ShowingFront is queue B's first
-    // card. reviewed still counts the one applied answer (real reviews persist).
+    // A mid-session transport failure then start() again shows the fresh queue's
+    // first card, nothing left over from before. reviewed still counts the one applied answer (real reviews persist).
     @Test
-    fun startAfterFailureClearsStaleBuffer() = runBlocking {
+    fun startAfterFailureShowsTheFreshQueue() = runBlocking {
         val bridge = FakeBridge()
-        // Queue A: two cards. Grade card 1 (applied). Prefetch (buffer 1 < 5) fails.
+        // Queue A: two cards. Grade card 1 (applied). The fetch of card 2 fails.
         bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 2), sync)))
         bridge.queueScript.add(
             FakeBridge.Outcome.Ok(
@@ -474,16 +478,15 @@ class StudyMachineTest {
             ),
         )
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
-        // Prefetch after advancing to card 2 fails at transport level -> Failed.
         bridge.queueScript.add(FakeBridge.Outcome.Fail(BridgeError.Unreachable))
         val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1"))
         m.start()
         m.reveal()
-        m.grade("good") // applied -> reviewed=1, then prefetch fails -> Failed
+        m.grade("good") // applied -> reviewed=1, then the fetch fails -> Failed
 
         assertTrue(m.state.value is StudyState.Failed, "was ${m.state.value}")
 
-        // Retry: start() again with a fresh queue B. Stale card 2 must be gone.
+        // Retry: start() again with a fresh queue B. Card 2 must be gone.
         bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 1), sync)))
         bridge.queueScript.add(
             FakeBridge.Outcome.Ok(QueueResponse(listOf(card(9, "B9")), counts(new = 1))),
@@ -495,7 +498,7 @@ class StudyMachineTest {
         assertEquals(9L, state.card.cardId) // queue B's first card, not A's leftover
     }
 
-    // A serialized double-tap grade after an applied answer is a true no-op: the
+    // A second grade after an applied answer is a true no-op: the
     // second grade() (not ShowingBack, retainedBack cleared on success) posts
     // nothing and leaves the next card's ShowingFront untouched.
     @Test
@@ -507,7 +510,7 @@ class StudyMachineTest {
                 QueueResponse(listOf(card(1, "s1"), card(2, "s2")), counts(new = 2)),
             ),
         )
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 1))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(card(2, "s2")), counts(new = 1))))
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
         val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1"))
         m.start()
@@ -524,6 +527,34 @@ class StudyMachineTest {
         val state = m.state.value
         assertTrue(state is StudyState.ShowingFront, "was $state")
         assertEquals(2L, state.card.cardId) // unchanged
+    }
+
+    // A real double tap: the second grade arrives while the first is still in the engine. It
+    // waits its turn and finds the next card's front, so it answers nothing. (Both used to
+    // get in: the second was rejected as stale, and moved the session on a card too far.)
+    @Test
+    fun doubleTapWhileTheFirstGradeIsInTheEngineIsNoop() = runBlocking {
+        val bridge = FakeBridge()
+        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 3), sync)))
+        val due = (1L..3L).map { card(it, "s$it") }
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(due, counts(new = 3))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(due.drop(1), counts(new = 2))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(due.drop(2), counts(new = 1))))
+        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
+        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u2", "stale"))))
+        val inEngine = CompletableDeferred<Unit>()
+        bridge.answerGate = inEngine
+        val m = machine(bridge)
+        m.start()
+        m.reveal()
+
+        val taps = List(2) { launch { m.grade("easy") } }
+        yield() // both taps are in: the first inside answer(), the second behind it
+        inEngine.complete(Unit)
+        taps.joinAll()
+
+        assertEquals(1, bridge.answerArgs.size, "one tap, one answer")
+        assertEquals(2L, (m.state.value as StudyState.ShowingFront).card.cardId)
     }
 
     // An "error" outcome keeps retainedBack so the legitimate re-grade path works.
@@ -553,22 +584,15 @@ class StudyMachineTest {
         assertEquals(7L, bridge.answerArgs.last().single().cardId)
     }
 
-    // Grading a card while the buffer is well above the prefetch threshold must
-    // STILL refresh the visible counts from the engine: the engine reports fresh
-    // counts on the post-grade fetch and the next ShowingFront reflects them.
-    // (Regression: counts froze at session start until the buffer drained below 5.)
+    // Every grade refreshes the visible counts from the engine.
+    // (Regression: counts froze at session start until a batch of cards ran out.)
     @Test
-    fun gradeRefreshesCountsWithFullBuffer() = runBlocking {
+    fun gradeRefreshesCounts() = runBlocking {
         val bridge = FakeBridge()
         bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 20), sync)))
-        // 20 cards: buffer stays >= threshold after answering one -> no prefetch,
-        // but counts must still refresh from the engine.
-        val initial = (1L..20L).map { card(it, "s$it") }
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(initial, counts(new = 20))))
-        // The post-grade counts-only fetch (limit=1) reports the ticked-down count.
-        bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(99, "s99")), counts(new = 19))),
-        )
+        val due = (1L..20L).map { card(it, "s$it") }
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(due, counts(new = 20))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(due.drop(1), counts(new = 19))))
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
         val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1"))
         m.start()
@@ -582,7 +606,7 @@ class StudyMachineTest {
     }
 
     // An "Again" that moves a new card to learning shows the updated learning
-    // count on the very next emitted state, even with a full buffer.
+    // count on the very next emitted state.
     @Test
     fun againMovesNewToLearningOnNextState() = runBlocking {
         val bridge = FakeBridge()
@@ -592,7 +616,7 @@ class StudyMachineTest {
         // After "again": one new became a learning card.
         bridge.queueScript.add(
             FakeBridge.Outcome.Ok(
-                QueueResponse(listOf(card(99, "s99")), counts(new = 19, learning = 1)),
+                QueueResponse(initial.drop(1), counts(new = 19, learning = 1)),
             ),
         )
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
@@ -608,97 +632,29 @@ class StudyMachineTest {
         assertEquals(1, state.counts.learning) // moved to learning immediately
     }
 
-    // The counts-only refresh must NOT pollute the buffer: grading with a full
-    // buffer advances to the expected buffered card (card 2), and the card the
-    // refresh fetch returned (card 99) is never surfaced. A second grade advances
-    // to card 3 (still a buffered card, never the refresh's bait card 99).
+    // The next card is whichever the ENGINE now has at the head of its queue, not whichever
+    // followed when the session began: a sync can rebuild the queue in another order, and
+    // rslib only takes an answer for the card at its head.
     @Test
-    fun countsRefreshDoesNotPolluteBuffer() = runBlocking {
+    fun followsTheEngineWhenItsQueueIsReordered() = runBlocking {
         val bridge = FakeBridge()
-        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 20), sync)))
-        val initial = (1L..20L).map { card(it, "s$it") }
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(initial, counts(new = 20))))
-        // Each refresh fetch returns bait card 99; it must be ignored, not buffered.
-        bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(99, "s99")), counts(new = 19))),
-        )
-        bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(99, "s99")), counts(new = 18))),
-        )
-        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
-        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u2", "applied"))))
-        val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1", "u2"))
+        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 4), sync)))
+        fun queue(vararg ids: Long) =
+            FakeBridge.Outcome.Ok(QueueResponse(ids.map { card(it, "s$it") }, counts(new = ids.size)))
+        bridge.queueScript.add(queue(1, 2, 3, 4))
+        bridge.queueScript.add(queue(4, 3, 2)) // rebuilt
+        bridge.queueScript.add(queue(3, 2))
+        repeat(2) { bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u", "applied")))) }
+        val m = machine(bridge)
         m.start()
-        m.reveal()
 
-        m.grade("good") // advance off card 1
-        val afterFirst = m.state.value
-        assertTrue(afterFirst is StudyState.ShowingFront, "was $afterFirst")
-        assertEquals(2L, afterFirst.card.cardId) // expected buffered card, not 99
-
-        m.reveal()
-        m.grade("good") // advance off card 2
-        val afterSecond = m.state.value
-        assertTrue(afterSecond is StudyState.ShowingFront, "was $afterSecond")
-        assertEquals(3L, afterSecond.card.cardId) // still buffered order, not 99
-    }
-
-    // prefetch triggers a second queue() call when buffer drops below 5.
-    @Test
-    fun prefetchWhenBufferBelowFive() = runBlocking {
-        val bridge = FakeBridge()
-        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 5), sync)))
-        // 5 cards; after removing one -> 4 (<5) triggers prefetch.
-        val initial = (1L..5L).map { card(it, "s$it") }
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(initial, counts(new = 5))))
-        bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(6, "s6")), counts(new = 4))),
-        )
-        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
-        val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1"))
-        m.start()
-        assertEquals(1, bridge.queueCalls) // only the start fetch so far
-        m.reveal()
-
-        m.grade("good")
-
-        assertEquals(2, bridge.queueCalls) // prefetch fired (single fetch, not doubled)
-        val state = m.state.value
-        assertTrue(state is StudyState.ShowingFront, "was $state")
-        assertEquals(2L, state.card.cardId) // prefetched card 6 appended behind card 2
-        assertEquals(4, state.counts.new) // prefetch also refreshed counts (5 -> 4)
-    }
-
-    // Real rslib: a refill returns the top of the queue, which still starts with the
-    // cards already buffered but not answered. They must not be queued twice (the
-    // duplicate's grade would be rejected as stale and silently lost).
-    @Test
-    fun refillDoesNotDuplicateBufferedCards() = runBlocking {
-        val bridge = FakeBridge()
-        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 6), sync)))
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse((1L..5L).map { card(it, "s$it") }, counts(new = 6))))
-        // After card 1 is answered, rslib's queue is 2..6: cards 2..5 are still buffered.
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse((2L..6L).map { card(it, "s$it") }, counts(new = 5))))
-        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
-        var t = 0L
-        val m = machine(bridge, now = { t += 100; t }, uuid = uuids("u1", "u2", "u3", "u4", "u5", "u6"))
-        m.start()
         m.reveal()
         m.grade("good")
-
-        // Walk the buffer's remaining cards in order: each card exactly once.
-        val served = mutableListOf<Long>()
-        for (n in 2..6) {
-            val state = m.state.value
-            assertTrue(state is StudyState.ShowingFront, "was $state")
-            served.add(state.card.cardId)
-            bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u$n", "applied"))))
-            bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts())))
-            m.reveal()
-            m.grade("good")
-        }
-        assertEquals(listOf(2L, 3L, 4L, 5L, 6L), served)
-        assertTrue(m.state.value is StudyState.Finished, "was ${m.state.value}")
+        assertEquals(4L, (m.state.value as StudyState.ShowingFront).card.cardId)
+        m.reveal()
+        m.grade("good")
+        assertEquals(3L, (m.state.value as StudyState.ShowingFront).card.cardId)
+        assertEquals(listOf(1L, 4L), bridge.answerArgs.map { it.single().cardId })
     }
 
     // Anki times an answer from when the question appears, not from the reveal.
@@ -828,9 +784,8 @@ class StudyMachineTest {
                 QueueResponse(listOf(card(1, "s1"), card(2, "s2")), counts(new = 2)),
             ),
         )
-        // Post-grade counts-only refresh (buffer 1 < 5 -> prefetch path).
         bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 1))),
+            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(2, "s2")), counts(new = 1))),
         )
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
         val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1"))
@@ -878,10 +833,10 @@ class StudyMachineTest {
         assertEquals(1L, after.card.cardId) // unchanged
     }
 
-    // answer -> undo -> answer again works: the buffer is coherent (no duplicate/skipped
-    // cards), and the second answer targets the card the undo brought back.
+    // answer -> undo -> answer again works: no card is shown twice or
+    // skipped, and the second answer targets the card the undo brought back.
     @Test
-    fun answerUndoAnswerAgainKeepsBufferCoherent() = runBlocking {
+    fun answerUndoAnswerAgain() = runBlocking {
         val bridge = FakeBridge()
         bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 2), sync)))
         bridge.queueScript.add(
@@ -889,7 +844,7 @@ class StudyMachineTest {
                 QueueResponse(listOf(card(1, "s1"), card(2, "s2")), counts(new = 2)),
             ),
         )
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 1))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(card(2, "s2")), counts(new = 1))))
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
         val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1", "u2"))
         m.start()
@@ -908,7 +863,7 @@ class StudyMachineTest {
 
         // Answer card 1 AGAIN: it grades cleanly and advances to card 2 (no dup, no skip).
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u2", "applied"))))
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 1))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(card(2, "s2")), counts(new = 1))))
         m.reveal()
         m.grade("good")
 
@@ -941,7 +896,7 @@ class StudyMachineTest {
 
         // After answering, the post-grade fetch reports an undoable op.
         bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 1), undoableAnswer = true)),
+            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(2, "s2")), counts(new = 1), undoableAnswer = true)),
         )
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
         m.reveal()
@@ -1081,14 +1036,13 @@ class StudyMachineTest {
         val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1"))
         m.start()
 
-        // Bury card 1 -> advance drops the head, buffer [2,3] (< 5) -> prefetch returns
-        // nothing new (engine exhausted). Even though the engine now holds an undoable bury
-        // op, no ANSWER was posted this session, so the control stays hidden.
+        // Bury card 1. Even though the engine now holds an undoable bury op, no ANSWER was
+        // posted this session, so the control stays hidden.
         bridge.buryScript.add(FakeBridge.Outcome.Ok(Unit))
         bridge.queueScript.add(
             FakeBridge.Outcome.Ok(
                 QueueResponse(
-                    emptyList(),
+                    listOf(card(2, "s2"), card(3, "s3")),
                     counts(new = 2),
                     undoableAnswer = true, // engine has an op, but it's a bury, not our answer
                 ),
@@ -1108,7 +1062,7 @@ class StudyMachineTest {
         // Now GRADE card 2: an answer is posted this session, re-arming the undo gate.
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
         bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 1), undoableAnswer = true)),
+            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(3, "s3")), counts(new = 1), undoableAnswer = true)),
         )
         m.reveal()
         m.grade("good")
@@ -1127,55 +1081,6 @@ class StudyMachineTest {
         val afterUndo = m.state.value
         assertTrue(afterUndo is StudyState.ShowingFront, "was $afterUndo")
         assertEquals(2L, afterUndo.card.cardId) // the graded card returned
-    }
-
-    // Serve-until-done across a prefetch-refill boundary INTERLEAVED with a bury: the
-    // buffer stays coherent (no card is duplicated or skipped) as a bury drops a card, a
-    // grade drives a refill, and study serves right through to the last engine card.
-    @Test
-    fun serveUntilDoneAcrossRefillWithBuryStaysCoherent() = runBlocking {
-        val bridge = FakeBridge()
-        bridge.startScript.add(FakeBridge.Outcome.Ok(StudyStartResponse(counts(new = 6), sync)))
-        // Initial batch of 5 (threshold is 5): [1,2,3,4,5].
-        bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse((1L..5L).map { card(it, "s$it") }, counts(new = 6))),
-        )
-        val m = machine(bridge)
-        m.start()
-        assertEquals(1L, (m.state.value as StudyState.ShowingFront).card.cardId)
-
-        // Bury card 1 -> advance drops the head (1) -> [2,3,4,5] size 4 (< 5) -> a full
-        // prefetch appends only the genuinely-new due card 6 (the engine lists what remains
-        // to fetch, not the already-buffered cards) -> buffer [2,3,4,5,6]. No duplicate.
-        bridge.buryScript.add(FakeBridge.Outcome.Ok(Unit))
-        bridge.queueScript.add(
-            FakeBridge.Outcome.Ok(QueueResponse(listOf(card(6, "s6")), counts(new = 5))),
-        )
-        m.buryCurrent()
-        assertEquals(listOf(1L), bridge.buryArgs)
-        assertEquals(2L, (m.state.value as StudyState.ShowingFront).card.cardId) // card 1 gone, no dup
-
-        // Grade the buffer down. Buffer is now [2,3,4,5,6] (size 5). Grading 2 -> size 4
-        // (< 5) triggers a prefetch that returns nothing new (engine exhausted): [3,4,5,6].
-        bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u2", "applied"))))
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 4))))
-        val seen = mutableListOf<Long>()
-        seen.add((m.state.value as StudyState.ShowingFront).card.cardId) // 2
-        m.reveal(); m.grade("good")
-
-        // Now serve the rest until Finished, recording every distinct card id shown.
-        // Remaining after that grade: [3,4,5,6]; each grade returns empty (exhausted).
-        repeat(4) { bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("g", "applied")))) }
-        repeat(4) { bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts()))) }
-        while (m.state.value is StudyState.ShowingFront) {
-            seen.add((m.state.value as StudyState.ShowingFront).card.cardId)
-            m.reveal(); m.grade("good")
-        }
-
-        assertTrue(m.state.value is StudyState.Finished, "was ${m.state.value}")
-        // Coherent buffer: exactly cards 2..6 served once each, in order, card 1 (buried)
-        // never surfaced, none duplicated or skipped.
-        assertEquals(listOf(2L, 3L, 4L, 5L, 6L), seen)
     }
 
     // Mark the current note: state reflects nowMarked, the SAME card stays shown (no
@@ -1316,7 +1221,7 @@ class StudyMachineTest {
                 QueueResponse(listOf(typeCard(1, "s1", "Paris"), typeCard(2, "s2", "Berlin")), counts(new = 2)),
             ),
         )
-        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(emptyList(), counts(new = 1))))
+        bridge.queueScript.add(FakeBridge.Outcome.Ok(QueueResponse(listOf(typeCard(2, "s2", "Berlin")), counts(new = 1))))
         bridge.answerScript.add(FakeBridge.Outcome.Ok(listOf(AnswerResult("u1", "applied"))))
         bridge.compareScript.add(FakeBridge.Outcome.Ok("<code id=typeans><span class=typeGood>Paris</span></code>"))
         val m = machine(bridge, now = clock(1_000L, 1_200L), uuid = uuids("u1"))
