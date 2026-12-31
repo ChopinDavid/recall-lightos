@@ -56,6 +56,8 @@ Scheduling configuration, including FSRS parameters, desired retention, and opti
 
 **0.1.2**: rebuilt against Light SDK 0.4.7. Decks open without waiting for the sync server, and finishing one shows today's studying and retention. The header underlines which kind of card is showing, leeches are pointed out, words stay whole on cards, card audio follows the phone's volume, and the settings page scrolls.
 
+**0.1.3**: rebuilt against Light SDK 0.4.11. Coming back to Recall after a while no longer holds up the first grade or loses grades, a deck opens even when the sync server has gone quiet, and every wait says what it's for. A session stays in its deck when another device syncs, and undo keeps its count right. Cards are centered when there's nothing to scroll, list text lines up beside its markers, and stress marks sit clear of their letters. Card audio now plays at the media volume, which the volume keys adjust while it plays; silent mode no longer mutes it.
+
 Known limitations: content that requires a browser engine doesn't render (deck `<script>`s, full MathJax typesetting, CSS-layout-art decks); TTS-only audio is unsupported.
 
 ## Layout
