@@ -18,7 +18,8 @@
 #   3. Boots the Light Phone III emulator (RECALL_AVD) if it isn't running and turns off its
 #      animations, as Light's emulator guide suggests.
 #   4. Runs the tool's unit tests.
-#   5. Builds the debug APK and installs it on that emulator.
+#   5. Builds the debug APK and installs it on that emulator, then runs the device tests there
+#      (tool-device-tests), which check how Russian stress marks are drawn.
 #   6. Clears Recall's data on the emulator (only there), then drives the first-run
 #      screen: types a username on the on-screen keyboard, submits, checks Back cancels.
 #   7. Starts a throwaway sync server on port 8080 (where the debug build points), seeds
@@ -192,6 +193,24 @@ say "Build and install the debug APK"
 ANDROID_SERIAL="$SERIAL" "${GRADLE[@]}" :tool:installDebug 2>&1 | tee "$OUT/install-debug.log"
 if [ "${PIPESTATUS[0]}" = 0 ]; then pass "debug APK builds and installs on $AVD"
 else fail "debug build/install (see install-debug.log)"; [ "$MODE" = sandbox ] && exit 1; fi
+
+# ---------------------------------------------------------------- device tests
+if [ "$MODE" = check ]; then
+  say "Device tests"
+  TEST_PKG=com.dvdutch.recall.devicetests
+  if "${GRADLE[@]}" :tool-device-tests:assembleDebug >"$OUT/device-tests-build.log" 2>&1 \
+      && A install -r "$REPO/tool-device-tests/build/outputs/apk/debug/tool-device-tests-debug.apk" >>"$OUT/device-tests-build.log" 2>&1; then
+    A shell am instrument -w "$TEST_PKG/.AccentsOnDevice" 2>&1 | tee "$OUT/device-tests.log"
+    A uninstall "$TEST_PKG" >/dev/null 2>&1
+    totals=$(grep '^Tests run:' "$OUT/device-tests.log" | tr -d '\r')
+    case "$totals" in
+      *"Failures: 0") pass "device tests: $totals" ;;
+      *) fail "device tests: ${totals:-did not finish} (see device-tests.log)" ;;
+    esac
+  else
+    fail "device tests didn't build or install (see device-tests-build.log)"
+  fi
+fi
 
 # ---------------------------------------------------------------- UI helpers
 n=0

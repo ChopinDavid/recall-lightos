@@ -25,9 +25,24 @@ Without the release keystore (see the top of `tool/build.gradle.kts`), `assemble
 |---|---|
 | A PR into `main` ([`pr-check.yml`](../.github/workflows/pr-check.yml)) | `./gradlew check` on the PR merged with `main`: every module's unit tests, debug and release, including the live sync tests below, and Android lint. Alongside it, the minified release build. |
 | A push to `main` ([`ci.yml`](../.github/workflows/ci.yml)) | Recall's unit tests with coverage, and a debug build. Coverage goes to [Codecov](https://codecov.io/gh/ChopinDavid/recall-lightos) for information; it never fails a build. |
-| By hand, before a release | [`scripts/recall-check.sh`](#end-to-end-check-and-sandbox-macos), which drives the app on the emulator. |
+| By hand, before a release | [`scripts/recall-check.sh`](#end-to-end-check-and-sandbox-macos), which drives the app and runs the [device tests](#device-tests) on the emulator. |
 
-No automated check looks at how the screens are laid out, or runs on LightOS itself: its keyboard app, its font, push notifications and special permissions. After changing any of that, look at it on the emulator or a phone.
+Apart from stress marks, which the device tests cover, no automated check looks at how the screens are laid out, or runs on LightOS itself: its keyboard app, its font, push notifications and special permissions. After changing any of that, look at it on the emulator or a phone.
+
+The emulator's fonts aren't the LP3's. There the main font is Akkurat, which has no Cyrillic, so Android draws Russian in the next font that has it: Noto Sans CJK, where the emulator uses Roboto. To see Russian as the LP3 draws it, put a font without Cyrillic in Roboto's place until the emulator restarts: `adb root`, `adb push` it to `/data/local/tmp/`, then in `adb shell`, `chcon u:object_r:system_file:s0` it, `mount --bind` it over `/system/fonts/Roboto-Regular.ttf`, and run `stop; start`.
+
+### Device tests
+
+`tool-device-tests` holds the tests that need Android's own fonts and drawing. `AccentsOnDevice` draws stressed Russian words in fonts that fall back the way the LP3's do, and checks from the pixels that each stress mark is over its letter. `scripts/recall-check.sh` runs it; the PR check only compiles it, as it has no emulator. To run it yourself:
+
+```
+./gradlew :tool:assembleDebug :tool-device-tests:assembleDebug
+adb -s emulator-5554 install -r tool/build/outputs/apk/debug/tool-debug.apk
+adb -s emulator-5554 install -r tool-device-tests/build/outputs/apk/debug/tool-device-tests-debug.apk
+adb -s emulator-5554 shell am instrument -w com.dvdutch.recall.devicetests/.AccentsOnDevice
+```
+
+It's a module of its own because the Light SDK's plugin blocks `android.app` imports anywhere in `tool/`, and a plain `Instrumentation` because `androidx.test` isn't on the SDK's list of allowed dependencies. None of it is in Recall's APK.
 
 ### Live sync tests
 
@@ -64,7 +79,7 @@ bash scripts/recall-check.sh             # full check
 bash scripts/recall-check.sh --sandbox   # explore against a local test server
 ```
 
-The full check runs the unit tests (including the live sync tests), installs the debug build on the emulator, and then drives the app on it:
+The full check runs the unit tests (including the live sync tests), installs the debug build on the emulator, runs the device tests there, and then drives the app on it:
 
 - types a username on the on-screen keyboard, submits, and checks that Back cancels
 - starts a throwaway Anki sync server on port 8080 seeded with three cards, enters the password, and downloads the collection
